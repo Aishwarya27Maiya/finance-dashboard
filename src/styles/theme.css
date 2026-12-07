@@ -1,0 +1,177 @@
+/*
+  ALL COLOURS LIVE HERE.
+  These are placeholder greys until you choose the real palette.
+  Change a value below and every page updates, in both themes.
+
+  Name         What it is used for
+  --bg         Page background
+  --surface    Cards and panels that sit on the page
+  --sunken     Hover states, inputs, inactive areas
+  --line       Borders and dividers
+  --ink        Main text
+  --muted      Secondary text
+  --faint      Hints, group labels, disabled text
+  --accent     Main buttons and highlights (your brand colour goes here)
+  --accent-ink Text on top of --accent
+  --positive   Income, gains, "paid", "on track"
+  --negative   Spending over budget, "overdue", losses
+  --warning    "Due soon", "pending"
+
+  Chart colours (checked for colour-blind readers, see the dataviz notes in docs/06-dashboard.md)
+  --series-in   Money in on charts
+  --series-out  Money out on charts
+  --cat-1 … --cat-8  Category and group colours (donut, treemap)
+  --cat-rest    The "Everything else" slice
+  --chart-grid  Grid lines behind charts
+  --chart-bar   Bars in the Subscriptions "Last 12 months" chart
+  --tooltip-bg / --tooltip-ink  The dark tooltip on that chart (light in dark mode)
+
+  Dashboard tiles (the four coloured boxes at the top of the dashboard)
+  --tile-sky, --tile-mint, --tile-coral, --tile-lemon  Tile backgrounds
+  --tile-ink    Text on a tile (always dark: tiles stay light)
+  --tile-muted  Labels and links on a tile
+  --tile-line   The dashed line above a tile's link
+  --tile-good / --tile-bad  Text of the change pill (better / worse than last month)
+*/
+
+:root {
+  color-scheme: light;
+  --bg: #f4f4f5;
+  --surface: #ffffff;
+  --sunken: #ebebed;
+  --line: #e0e0e3;
+  --ink: #1c1c1f;
+  --muted: #5f5f67;
+  --faint: #95959d;
+  --accent: #2a2a2e;
+  --accent-ink: #fafafa;
+  --positive: #3d7a50;
+  --negative: #b4453a;
+  --warning: #a2701b;
+
+  --series-in: #257de0;
+  --series-out: #f47230;
+  --cat-1: #257de0;
+  --cat-2: #f47230;
+  --cat-3: #00b894;
+  --cat-4: #f2a600;
+  --cat-5: #ee7fac;
+  --cat-6: #008a17;
+  --cat-7: #6a4ce2;
+  --cat-8: #ec4647;
+  --cat-rest: #b4b4bb;
+  --chart-grid: #ececee;
+  --chart-bar: #257de0;
+  --tooltip-bg: rgba(20, 24, 38, 0.92);
+  --tooltip-ink: #ffffff;
+
+  --tile-sky: #a9d2f1;
+  --tile-mint: #a7e1ca;
+  --tile-coral: #f6b4a3;
+  --tile-lemon: #f1e08f;
+  --tile-ink: #14202a;
+  --tile-muted: rgba(20, 32, 42, 0.76);
+  --tile-line: rgba(20, 32, 42, 0.2);
+  --tile-good: #1b5e4a;
+  --tile-bad: #8f3220;
+}
+
+.dark {
+  color-scheme: dark;
+  --bg: #141416;
+  --surface: #1c1c1f;
+  --sunken: #25252a;
+  --line: #303035;
+  --ink: #f1f1f3;
+  --muted: #a3a3ab;
+  --faint: #6d6d75;
+  --accent: #e6e6e9;
+  --accent-ink: #1c1c1f;
+  --positive: #7cbf8f;
+  --negative: #e88b80;
+  --warning: #deb25d;
+
+  --series-in: #338ced;
+  --series-out: #e76624;
+  --cat-1: #338ced;
+  --cat-2: #e76624;
+  --cat-3: #00a888;
+  --cat-4: #d28e05;
+  --cat-5: #e24d8b;
+  --cat-6: #0aac23;
+  --cat-7: #9887ef;
+  --cat-8: #eb6263;
+  --cat-rest: #5c5c63;
+  --chart-grid: #2a2a2f;
+  --chart-bar: #338ced;
+  --tooltip-bg: rgba(255, 255, 255, 0.92);
+  --tooltip-ink: #14161e;
+
+  /* A little softer than in light mode so they don't glare on the dark page */
+  --tile-sky: #8fbde2;
+  --tile-mint: #8fcfb5;
+  --tile-coral: #e7a08f;
+  --tile-lemon: #dccb7a;
+}
+
+/* Dashboard tiles: a soft rise into place, and the change pill */
+.kpi-tile {
+  animation: kpi-rise 0.6s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes kpi-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+.kpi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 20px;
+  padding: 0 7px 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--tile-ink);
+  font-size: 11px;
+  font-weight: 700;
+}
+.kpi-pill-good {
+  color: var(--tile-good);
+}
+.kpi-pill-bad {
+  color: var(--tile-bad);
+}
+@media (prefers-reduced-motion: reduce) {
+  .kpi-tile {
+    animation: none;
+  }
+}
+
+/* Subscriptions "Where it goes": boxes grow in one after another, the group list fades in */
+.treemap-box {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: treemap-grow 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes treemap-grow {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+.treemap-row {
+  animation: treemap-fade 0.5s ease-out both;
+}
+@keyframes treemap-fade {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .treemap-box,
+  .treemap-row {
+    animation: none;
+  }
+}
