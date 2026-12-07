@@ -1,19 +1,34 @@
 import { clsx } from 'clsx'
 import { Pencil, Plus, Search, TrendingUp } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Dialog } from '@/components/Dialog'
 import { Button, Segmented } from '@/components/form'
 import { colorSlots, nextDue } from '@/features/dashboard/calc'
 import { StatStrip } from '@/features/dashboard/StatStrip'
 import { merchantKey } from '@/features/import/parse'
-import { findSubscriptions } from '@/features/import/subscriptions'
+import { useCategories } from '@/features/categories/api'
+import { categoryIdNamed } from '@/features/import/categorize'
+import {
+  findSubscriptions,
+  subscriptionsFromCategory,
+  tidyCodedItems,
+  tidyNames,
+} from '@/features/import/subscriptions'
 import { useConverter } from '@/features/rates/api'
 import { BillForm } from '@/features/subscriptions/BillForm'
 import { CostHistoryChart } from '@/features/subscriptions/CostHistoryChart'
 import { RenewalTimeline } from '@/features/subscriptions/RenewalTimeline'
 import { SubscriptionTreemap } from '@/features/subscriptions/SubscriptionTreemap'
 import { SuggestionList } from '@/features/subscriptions/SuggestionList'
-import { updateBill, useBills, useHousehold } from '@/features/subscriptions/api'
+import {
+  addFromCategory,
+  dismissedKey,
+  tidyItems,
+  updateBill,
+  useBills,
+  useHousehold,
+} from '@/features/subscriptions/api'
 import {
   chargesFor,
   defaultGroups,
@@ -48,12 +63,26 @@ export function SubscriptionsPage() {
 
   const [who, setWho] = useState('all')
   const [showCancelled, setShowCancelled] = useState(false)
-  const [editing, setEditing] = useState(null)
+  const [picked, setPicked] = useState(null)
+  const [params, setParams] = useSearchParams()
+  const syncError = useAddFromCategory(myId, bills.data, transactions.data, today)
 
   const partnerName = household.data?.partner?.name ?? 'Partner'
   const all = useMemo(() => bills.data ?? [], [bills.data])
   const txs = useMemo(() => transactions.data ?? [], [transactions.data])
   const iPay = (b) => b.paid_by === myId
+  // ?edit=<id> opens that bill, e.g. from Due in the next 30 days on the dashboard
+  const editId = params.get('edit')
+  const linked = editId ? (all.find((b) => b.id === editId && b.user_id === myId) ?? null) : null
+  const editing = picked ?? linked
+  const setEditing = (value) => {
+    setPicked(value)
+    if (value == null && editId) {
+      const next = new URLSearchParams(params)
+      next.delete('edit')
+      setParams(next, { replace: true })
+    }
+  }
   const active = all.filter((b) => b.active)
   const mineActive = active.filter(iPay)
 
@@ -64,7 +93,8 @@ export function SubscriptionsPage() {
   const withDue = active
     .filter((b) => b.next_due_on)
     .map((b) => ({ bill: b, due: nextDue(b.next_due_on, b.frequency, today) }))
-  const nextWeek = withDue.filter((x) => iPay(x.bill) && x.due <= addDays(today, 6))
+  // Like the Next 30 days chart, leaves out items you marked "Still using? No"
+  const nextWeek = withDue.filter((x) => iPay(x.bill) && x.bill.still_using && x.due <= addDays(today, 6))
 
   const matchesWho = (b) => who === 'all' || (who === 'me') === iPay(b)
 
@@ -102,9 +132,10 @@ export function SubscriptionsPage() {
   const allGroups = [...new Set([...defaultGroups, ...all.map((b) => b.group_name)])]
   const groupSlots = colorSlots([...new Set(treemapItems.map((i) => i.group))], allGroups, 8)
 
+  // Items you marked "Still using? No" are left out: you mean to cancel them before they charge
   const timeline = renewalDays(
     withDue
-      .filter((x) => matchesWho(x.bill))
+      .filter((x) => matchesWho(x.bill) && x.bill.still_using)
       .map((x) => ({
         id: x.bill.id,
         name: iPay(x.bill) ? x.bill.name : `${x.bill.name} (paid by ${partnerName})`,
@@ -153,6 +184,10 @@ export function SubscriptionsPage() {
           </Button>
         </div>
       </div>
+
+      {syncError && (
+        <p className="text-sm text-negative">Couldn’t add your Subscriptions category to this list: {syncError}</p>
+      )}
 
       {rises.length > 0 && (
         <section aria-label="Price rises" className="rounded-2xl border border-warning/40 bg-surface p-5">
@@ -321,6 +356,54 @@ export function SubscriptionsPage() {
       </Dialog>
     </div>
   )
+}
+
+/** Is a merchant already on the list? Same matching as "Look for subscriptions": a bill's first word */
+function trackedBy(bills) {
+  const words = bills.map((b) => merchantKey(b.name).split(' ')[0]).filter((w) => w && w.length >= 3)
+  return (key) => words.some((w) => key.split(' ').includes(w))
+}
+
+/**
+ * Everything in your Subscriptions category goes on this list by itself: each
+ * merchant not on it yet is added when the page opens. Each one is added once
+ * (remembered on this device), so one you delete here stays deleted.
+ */
+function useAddFromCategory(myId, bills, transactions, today) {
+  const categories = useCategories()
+  const [error, setError] = useState(null)
+  const running = useRef(false)
+  useEffect(() => {
+    if (!myId || !bills || !transactions || !categories.data || running.current) return
+    const subscriptions = categoryIdNamed(categories.data, 'Subscriptions', 'expense')
+    if (!subscriptions) return
+    // Items you deleted aren't added back. (Only deletions are remembered, not everything ever
+    // added, so after your data is cleared and imported again, everything comes back.)
+    const dismissed = new Set(JSON.parse(localStorage.getItem(dismissedKey(myId)) ?? '[]'))
+    const myBills = bills.filter((b) => b.user_id === myId)
+    // Transactions are only ever your own (privacy rules), so no partner's charges get in
+    const all = subscriptionsFromCategory(transactions, subscriptions, today)
+    // First merge the one-item-per-charge duplicates an earlier version saved
+    const tidy = tidyCodedItems(myBills, all)
+    // and take bank noise out of names ("Comcast Xfinity Cable Svcs Ppd Id:")
+    const fixed = new Set([...tidy.update.map((u) => u.id), ...tidy.remove])
+    tidy.update.push(...tidyNames(myBills.filter((b) => !fixed.has(b.id))))
+    const isTracked = trackedBy(myBills)
+    const items = all.filter(
+      (i) =>
+        !tidy.covered.has(i.key) &&
+        !dismissed.has(merchantKey(i.name)) &&
+        !isTracked(i.key) &&
+        !isTracked(merchantKey(i.name)),
+    )
+    if (!items.length && !tidy.update.length && !tidy.remove.length) return
+    running.current = true
+    tidyItems(tidy)
+      .then(() => addFromCategory(items))
+      .catch((e) => setError(e.message))
+      .finally(() => (running.current = false))
+  }, [myId, bills, transactions, categories.data, today])
+  return error
 }
 
 /** How many times a year it's charged */

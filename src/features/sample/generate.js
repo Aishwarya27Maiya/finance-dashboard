@@ -276,7 +276,7 @@ export function buildSampleData(today, categories, newId) {
           amount: b.amount,
           currency: b.currency,
           account: b.account,
-          category: b.category ?? (b.kind === 'bill' ? 'Utilities' : 'Subscriptions'),
+          category: b.category ?? (b.kind === 'bill' ? 'Bills & Utilities' : 'Subscriptions'),
           merchant: b.name,
           bill: id,
         })
@@ -390,7 +390,7 @@ export function buildSampleData(today, categories, newId) {
         type: 'expense',
         amount: between(14, 85),
         account: sapphire,
-        category: 'Dining out',
+        category: 'Food & Drink',
         merchant: pick(['Chipotle', 'Blue Bottle Coffee', 'Sushi place', 'Pizza night', 'Thai Basil', 'Sweetgreen']),
       })
     }
@@ -401,7 +401,7 @@ export function buildSampleData(today, categories, newId) {
         amount: between(9, 48),
         account: sapphire,
         category: 'Transport',
-        merchant: pick(['Uber', 'Lyft', 'Shell', 'Caltrain']),
+        merchant: pick(['Uber', 'Lyft', 'Caltrain']),
       })
     }
     for (let i = 0; i < 1 + Math.floor(rand() * 3); i++) {
@@ -414,13 +414,23 @@ export function buildSampleData(today, categories, newId) {
         merchant: pick(['Amazon', 'Target', 'Uniqlo', 'IKEA']),
       })
     }
+    for (let d = 4 + Math.floor(rand() * 4); d <= days; d += 12 + Math.floor(rand() * 5)) {
+      add({
+        on: iso(y, m, d),
+        type: 'expense',
+        amount: between(38, 64),
+        account: sapphire,
+        category: 'Gas',
+        merchant: pick(['Shell', 'Chevron', 'Costco Gas']),
+      })
+    }
     if (rand() < 0.4)
       add({
         on: iso(y, m, 1 + Math.floor(rand() * days)),
         type: 'expense',
         amount: between(25, 140),
         account: sapphire,
-        category: 'Health',
+        category: 'Personal',
         merchant: pick(['CVS Pharmacy', 'Dentist copay', 'Walgreens']),
       })
     if (monthIndex === 11 || monthIndex === 10) {
@@ -429,7 +439,7 @@ export function buildSampleData(today, categories, newId) {
         type: 'expense',
         amount: between(60, 220),
         account: amex,
-        category: 'Gifts',
+        category: 'Gifts & Donations',
         merchant: pick(['Etsy', 'Amazon', 'Bookshop']),
       })
     }
@@ -496,7 +506,7 @@ export function buildSampleData(today, categories, newId) {
       amount: between(900, 3800),
       currency: 'INR',
       account: hdfc,
-      category: 'Dining out',
+      category: 'Food & Drink',
       merchant: pick(['Britannia & Co.', 'Leopold Cafe', 'Fisherman’s Wharf', 'Street food']),
       trip: india.id,
     })
@@ -507,7 +517,7 @@ export function buildSampleData(today, categories, newId) {
     amount: 34000,
     currency: 'INR',
     account: hdfc,
-    category: 'Gifts',
+    category: 'Gifts & Donations',
     merchant: 'Tanishq',
     trip: india.id,
   })
@@ -538,7 +548,7 @@ export function buildSampleData(today, categories, newId) {
     type: 'expense',
     amount: 62.4,
     account: sapphire,
-    category: 'Transport',
+    category: 'Gas',
     merchant: 'Chevron',
     trip: tahoe.id,
   })
@@ -547,7 +557,7 @@ export function buildSampleData(today, categories, newId) {
     type: 'expense',
     amount: 138.2,
     account: sapphire,
-    category: 'Dining out',
+    category: 'Food & Drink',
     merchant: 'Lakeside grill',
     trip: tahoe.id,
   })
@@ -555,12 +565,13 @@ export function buildSampleData(today, categories, newId) {
   // ---- Monthly budgets for the last 12 months and this one
   const limits = [
     ['Groceries', 550],
-    ['Dining out', 350],
+    ['Food & Drink', 350],
     ['Transport', 200],
     ['Shopping', 250],
     ['Subscriptions', 110],
-    ['Utilities', 120],
-    ['Health', 100],
+    ['Bills & Utilities', 120],
+    ['Gas', 120],
+    ['Personal', 100],
     ['Travel', 300],
   ]
   const budgets = []

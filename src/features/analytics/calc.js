@@ -65,11 +65,27 @@ export function monthlyTotals(txs, keys, convert) {
   const rows = new Map(
     keys.map((k) => [
       k,
-      { key: k, label: monthLabel(k), fullLabel: monthLabel(k, 'long'), income: 0, spent: 0, onTrips: 0 },
+      {
+        key: k,
+        label: monthLabel(k),
+        fullLabel: monthLabel(k, 'long'),
+        income: 0,
+        spent: 0,
+        onTrips: 0,
+        // Transfers to or from an account not tracked here (e.g. a card paid from a bank you
+        // haven't added): not income or spending, but they do change your total balance
+        outside: 0,
+      },
     ]),
   )
   for (const t of txs) {
-    if (t.type === 'transfer') continue
+    if (t.type === 'transfer') {
+      const oneSided = !t.account_id !== !t.transfer_account_id
+      const row = oneSided && rows.get(t.occurred_on.slice(0, 7))
+      const v = row && convert(t.amount, t.currency, t.occurred_on)
+      if (v != null && row) row.outside += t.account_id ? -v : v
+      continue
+    }
     const row = rows.get(t.occurred_on.slice(0, 7))
     if (!row) continue
     const v = convert(t.amount, t.currency, t.occurred_on)

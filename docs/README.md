@@ -2,6 +2,9 @@
 
 Short explanations of how this app works, written as each part is built.
 
+**Just want to use the app?** Start with [user-guide.md](user-guide.md): what each page does and the
+everyday steps (importing from Chase, adding by hand, refunds, balances).
+
 | Note                            | What it explains                                                                     | Added in |
 | ------------------------------- | ------------------------------------------------------------------------------------ | -------- |
 | `01-project-structure.md`       | Where things live and how a page gets on screen                                      | Step 1   |

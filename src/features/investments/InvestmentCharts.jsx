@@ -9,19 +9,28 @@ const axisProps = {
   tick: { fill: 'var(--muted)', fontSize: 12 },
 }
 
-/** What you put in each month, split by where it went (stacked bars) */
-export function MonthlyInvestedChart({ months, destinations, slotOf, currency }) {
-  const empty = months.every((m) => m.total === 0)
+/** What you put in each month (or year), split by where it went (stacked bars) */
+export function MonthlyInvestedChart({
+  months,
+  destinations,
+  slotOf,
+  currency,
+  title = 'Each month',
+  description = 'The last 12 months, by where the money went',
+  emptyText = 'Nothing in the last 12 months.',
+  unit = 'month',
+}) {
+  const empty = months.every((m) => destinations.every((d) => !m[d]))
   const top = destinations[destinations.length - 1]
   return (
     <section aria-labelledby="monthly-heading" className="rounded-2xl border border-line bg-surface p-6">
       <h2 id="monthly-heading" className="font-display text-lg font-semibold tracking-tight">
-        Each month
+        {title}
       </h2>
-      <p className="text-sm text-muted">The last 12 months, by where the money went</p>
+      <p className="text-sm text-muted">{description}</p>
 
       {empty ? (
-        <p className="mt-6 text-sm text-muted">Nothing in the last 12 months.</p>
+        <p className="mt-6 text-sm text-muted">{emptyText}</p>
       ) : (
         <>
           {destinations.length > 1 && (
@@ -34,7 +43,7 @@ export function MonthlyInvestedChart({ months, destinations, slotOf, currency })
               ))}
             </ul>
           )}
-          <div className="mt-4 h-60" role="img" aria-label="Stacked bar chart of money invested per month">
+          <div className="mt-4 h-60" role="img" aria-label={`Stacked bar chart of money invested per ${unit}`}>
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={months} margin={{ top: 4, right: 8, bottom: 0, left: 0 }}>
                 <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
@@ -61,7 +70,7 @@ export function MonthlyInvestedChart({ months, destinations, slotOf, currency })
                   <Bar
                     key={d}
                     dataKey={d}
-                    stackId="month"
+                    stackId="stack"
                     fill={colorOf(d, slotOf)}
                     stroke="var(--surface)"
                     strokeWidth={1}
@@ -82,7 +91,7 @@ export function MonthlyInvestedChart({ months, destinations, slotOf, currency })
 function MonthTooltip({ active, payload, destinations, slotOf, currency }) {
   if (!active || !payload?.length) return null
   const m = payload[0].payload
-  const parts = destinations.filter((d) => m[d] > 0)
+  const parts = destinations.filter((d) => m[d] !== 0) // money taken out shows as minus
   return (
     <div className="min-w-44 rounded-lg border border-line bg-surface px-3 py-2 text-sm shadow-lg">
       <p className="font-medium">{m.fullLabel}</p>

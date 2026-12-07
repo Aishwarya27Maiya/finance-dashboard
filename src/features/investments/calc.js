@@ -115,3 +115,75 @@ export function investmentTotals(entries, thisMonth) {
   }
   return { month, ytd, all, averageLast12: last12 / 12 }
 }
+
+/** "ROBINHOOD DES:Funds ID:5512" → "Robinhood", "VANGUARD BUY INVESTMENT 0042" → "Vanguard Buy Investment" */
+export function destinationOf(merchant) {
+  if (!merchant) return 'Investment'
+  if (/robinhood/i.test(merchant)) return 'Robinhood'
+  const words = merchant
+    .split(/[^a-z&]+/i)
+    .filter((w) => w.length > 1 && !/^(des|id|indn|co|ppd|ach|web|online|transfer|payment|pmt)$/i.test(w))
+    .slice(0, 3)
+  if (!words.length) return 'Investment'
+  return words.map((w) => w[0].toUpperCase() + w.slice(1).toLowerCase()).join(' ')
+}
+
+/**
+ * Transactions filed under your Investment category, as entries like the ones you
+ * add by hand. Money going in (out of your bank to Robinhood) adds; money coming
+ * back out (from Robinhood to your bank) is negative, so the totals show what's
+ * still put away. Each keeps its date (`on`) and `fromTransaction: true`, so the
+ * page can show where it came from and not offer to edit it there.
+ */
+export function entriesFromTransactions(txs, categoryIds) {
+  const ids = new Set(categoryIds.filter(Boolean))
+  return txs
+    .filter((t) => t.category_id && ids.has(t.category_id))
+    .map((t) => {
+      const cameBack = t.type === 'income' || (t.type === 'transfer' && t.account_id == null)
+      return {
+        id: `tx-${t.id}`,
+        month: `${t.occurred_on.slice(0, 7)}-01`,
+        on: t.occurred_on,
+        amount: cameBack ? -t.amount : t.amount,
+        currency: t.currency,
+        destination: destinationOf(t.merchant),
+        note: cameBack ? 'Taken out' : null,
+        fromTransaction: true,
+      }
+    })
+}
+
+/** One row per year, from your first entry's year to `lastYear`, shaped like monthlySeries() rows */
+export function yearlySeries(entries, lastYear, destinations) {
+  if (entries.length === 0) return []
+  const first = Number(entries.reduce((min, e) => (e.month < min ? e.month : min), entries[0].month).slice(0, 4))
+  const rows = []
+  for (let y = Math.min(first, Number(lastYear)); y <= Number(lastYear); y++) {
+    const row = { key: String(y), label: String(y), fullLabel: String(y), total: 0 }
+    for (const d of destinations) row[d] = 0
+    rows.push(row)
+  }
+  const byKey = new Map(rows.map((r) => [r.key, r]))
+  for (const e of entries) {
+    const row = byKey.get(e.month.slice(0, 4))
+    if (!row) continue
+    const d = destinations.includes(e.destination) ? e.destination : 'Other'
+    row[d] = (row[d] ?? 0) + e.amountShown
+    row.total += e.amountShown
+  }
+  return rows
+}
+
+/** Every year (newest first) with the amount for each of its 12 months and the year's total */
+export function yearByMonth(entries) {
+  const years = new Map()
+  for (const e of entries) {
+    const y = e.month.slice(0, 4)
+    if (!years.has(y)) years.set(y, { year: y, months: Array(12).fill(0), total: 0 })
+    const row = years.get(y)
+    row.months[Number(e.month.slice(5, 7)) - 1] += e.amountShown
+    row.total += e.amountShown
+  }
+  return [...years.values()].sort((a, b) => b.year.localeCompare(a.year))
+}

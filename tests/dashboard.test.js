@@ -1,6 +1,7 @@
 // Tests for the dashboard sums. Run with: npm test
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { monthlyTotals } from '../src/features/analytics/calc.js'
 import {
   balanceSeries,
   cashFlow,
@@ -129,4 +130,59 @@ test('balanceSeries works month-end balances backwards from today', () => {
   // Today 5000; last month ended 5000 − 1500; the one before that 3500 + 300
   assert.deepEqual(balanceSeries(5000, rows), [3800, 3500, 5000])
   assert.deepEqual(balanceSeries(100, []), [])
+})
+
+test('balance history counts card payments from an account not tracked here', () => {
+  const rows = monthlyTotals(
+    [
+      // The card was paid off from a bank you haven't added: the card's debt went down by 500
+      {
+        type: 'transfer',
+        amount: 500,
+        currency: 'USD',
+        occurred_on: '2026-11-05',
+        account_id: null,
+        transfer_account_id: 'card',
+      },
+      // Between two tracked accounts: no change to the total
+      {
+        type: 'transfer',
+        amount: 200,
+        currency: 'USD',
+        occurred_on: '2026-11-06',
+        account_id: 'a',
+        transfer_account_id: 'b',
+      },
+      { type: 'expense', amount: 100, currency: 'USD', occurred_on: '2026-11-07', account_id: 'card' },
+    ],
+    ['2026-10', '2026-11'],
+    (v) => v,
+  )
+  assert.equal(rows[1].income, 0)
+  assert.equal(rows[1].spent, 100)
+  assert.equal(rows[1].outside, 500)
+  // 1,000 now; November added 500 and spent 100, so October ended at 600
+  assert.deepEqual(balanceSeries(1000, rows), [600, 1000])
+})
+
+test('"Everything else" lists the categories folded into it, so it can be picked', async () => {
+  const { spendingByCategory } = await import('../src/features/dashboard/calc.js')
+  const txs = ['a', 'b', 'c', 'd', 'e', 'f', 'g', null].map((c, i) => ({
+    type: 'expense',
+    occurred_on: '2026-11-10',
+    amount: 100 - i * 10,
+    currency: 'USD',
+    category_id: c,
+  }))
+  const list = spendingByCategory(
+    txs,
+    '2026-11-01',
+    '2026-11-30',
+    (v) => v,
+    (id) => id,
+  )
+  const rest = list.at(-1)
+  assert.equal(rest.id, 'rest')
+  assert.deepEqual(rest.ids, ['f', 'g', 'none'])
+  assert.equal(rest.amount, 50 + 40 + 30)
 })

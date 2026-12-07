@@ -65,6 +65,18 @@ word and an icon, never just a colour.
 One entry per month and destination: "$500 into the 401(k) in March" (`investments` table, `month` is
 the 1st). Only what you put in is tracked, not what it's worth today, so there are no share prices.
 
+- **From your transactions:** anything filed under the **Investment** category on the Transactions page
+  (Robinhood transfers, by the import rule in note 05) shows up here by itself, next to the entries you
+  add by hand (`entriesFromTransactions()` in `src/features/investments/calc.js`). Money going to
+  Robinhood adds; money coming back out is a minus ("Taken out"), so totals show what's still put
+  away. These lines show their date and a Transactions icon instead of the edit pencil: change them
+  on the Transactions page.
+- **Monthly / Yearly** switch at the top:
+  - **Monthly:** this month, the year so far, the monthly average and the all-time total; the Each
+    month chart.
+  - **Yearly:** the year so far, the whole of last year, the yearly average over full years and the
+    all-time total; an **Each year** chart (`yearlySeries()`) and a **Month by month, every year**
+    table, January to December across with each year's total (`yearByMonth()`).
 - **Each month** is a stacked bar chart of the last 12 months, one colour per destination. A
   destination keeps its colour: it comes from its place in the alphabetical list of all your
   destinations. With more than 7, the smallest are combined into "Other".
@@ -72,5 +84,5 @@ the 1st). Only what you put in is tracked, not what it's worth today, so there a
 - **Same as last month** appears when this month is empty: one click copies last month's entries.
 - Totals are in the currency picked in the top bar, at the rate of each entry's month.
 
-Saving an entry also updates **Invested this month** on the Budget board, because both read query
+Saving a hand entry also updates **Invested this month** on the Budget board, because both read query
 keys that start with `'investments'` (see `src/lib/queries.js`).

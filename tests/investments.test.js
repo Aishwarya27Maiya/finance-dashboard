@@ -2,12 +2,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  destinationOf,
+  entriesFromTransactions,
   investmentTotals,
   monthlySeries,
   runningTotal,
   shiftMonthKey,
   topDestinations,
   withShownAmounts,
+  yearByMonth,
+  yearlySeries,
 } from '../src/features/investments/calc.js'
 
 const e = (month, amountShown, destination = '401(k)') => ({ month: `${month}-01`, amountShown, destination })
@@ -68,4 +72,66 @@ test('running total grows from the first entry and carries through empty months'
 test('totals: this month, this year, the average over 12 months and everything', () => {
   const entries = [e('2025-12', 1200), e('2026-01', 600), e('2026-12', 600), e('2025-06', 100)]
   assert.deepEqual(investmentTotals(entries, '2026-12'), { month: 600, ytd: 1200, all: 2500, averageLast12: 100 })
+})
+
+test('Investment-category transactions become entries: money in adds, money taken out subtracts', () => {
+  const txs = [
+    {
+      id: '1',
+      occurred_on: '2026-03-05',
+      type: 'transfer',
+      account_id: 'bank',
+      transfer_account_id: null,
+      amount: 500,
+      currency: 'USD',
+      merchant: 'ROBINHOOD DES:Funds ID:5512',
+      category_id: 'inv',
+    },
+    {
+      id: '2',
+      occurred_on: '2026-06-10',
+      type: 'transfer',
+      account_id: null,
+      transfer_account_id: 'bank',
+      amount: 200,
+      currency: 'USD',
+      merchant: 'Robinhood DES:Debits',
+      category_id: 'inv',
+    },
+    {
+      id: '3',
+      occurred_on: '2026-06-11',
+      type: 'expense',
+      account_id: 'bank',
+      amount: 40,
+      currency: 'USD',
+      merchant: 'SAFEWAY',
+      category_id: 'groceries',
+    },
+  ]
+  const entries = entriesFromTransactions(txs, ['inv'])
+  assert.deepEqual(
+    entries.map((e) => [e.month, e.amount, e.destination, e.fromTransaction]),
+    [
+      ['2026-03-01', 500, 'Robinhood', true],
+      ['2026-06-01', -200, 'Robinhood', true],
+    ],
+  )
+  assert.equal(destinationOf('VANGUARD BUY INVESTMENT 0042'), 'Vanguard Buy Investment')
+})
+
+test('yearly totals and a year-by-month table', () => {
+  const e = (month, amountShown, destination = 'Robinhood') => ({ month, amountShown, destination })
+  const entries = [e('2025-11-01', 300), e('2026-01-01', 500), e('2026-01-01', 100, '401k'), e('2026-06-01', -200)]
+  const years = yearlySeries(entries, '2026', ['Robinhood', '401k'])
+  assert.deepEqual(
+    years.map((y) => [y.label, y.total, y.Robinhood, y['401k']]),
+    [
+      ['2025', 300, 300, 0],
+      ['2026', 400, 300, 100],
+    ],
+  )
+  const table = yearByMonth(entries)
+  assert.deepEqual(table[0], { year: '2026', months: [600, 0, 0, 0, 0, -200, 0, 0, 0, 0, 0, 0], total: 400 })
+  assert.equal(table[1].months[10], 300)
 })

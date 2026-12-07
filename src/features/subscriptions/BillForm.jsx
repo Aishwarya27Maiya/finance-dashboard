@@ -72,7 +72,7 @@ export function BillForm({ bill, myId, household, groups, onDone }) {
 
   function onDelete() {
     if (bill && window.confirm(`Delete ${bill.name}? Past transactions stay, they just lose the link.`))
-      void run(() => deleteBill(bill.id))
+      void run(() => deleteBill(bill))
   }
 
   return (

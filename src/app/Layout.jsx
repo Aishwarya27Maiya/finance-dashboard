@@ -1,6 +1,7 @@
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { allPages, extraTitles } from '@/app/routes'
+import { PageError } from '@/components/PageError'
 import { Sidebar } from '@/components/Sidebar'
 import { TopBar } from '@/components/TopBar'
 
@@ -38,9 +39,12 @@ export function Layout() {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar title={title} onOpenMenu={() => setMobileOpen(true)} />
         <main className="flex-1 px-4 py-8 md:px-8">
-          <Suspense fallback={<p className="text-sm text-muted">Loading…</p>}>
-            <Outlet />
-          </Suspense>
+          {/* key: moving to another page clears an error shown for the last one */}
+          <PageError key={pathname}>
+            <Suspense fallback={<p className="text-sm text-muted">Loading…</p>}>
+              <Outlet />
+            </Suspense>
+          </PageError>
         </main>
       </div>
     </div>

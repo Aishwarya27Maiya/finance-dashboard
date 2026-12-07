@@ -33,7 +33,9 @@ reading another person's rows. That is **Row Level Security (RLS)**, explained i
    safe to run again).
 5. Then with `supabase/migrations/20261203000004_rates_and_transfers.sql` (exchange rates and account balances).
 6. And with `supabase/migrations/20261203000005_sample_data_flag.sql` (marks sample data so it can be removed; see note 07).
-7. Open **Table Editor**: you should see `profiles`, `households`, `accounts`, `transactions` and the rest,
+7. And with `supabase/migrations/20261203000006_card_categories.sql` (categories named like the credit card
+   statement; see note 05).
+8. Open **Table Editor**: you should see `profiles`, `households`, `accounts`, `transactions` and the rest,
    each with an "RLS enabled" label.
 
 Run them **in order, once each**. Each new step of the build may add a new numbered file; run just the new one. Running a file twice gives "already exists" errors.

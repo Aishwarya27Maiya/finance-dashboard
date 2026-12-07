@@ -102,7 +102,7 @@ export function BoardPage() {
     setError(null)
     try {
       const paidOn = item.due <= today ? item.due : today
-      const kindCategory = item.bill.kind === 'subscription' ? 'Subscriptions' : 'Utilities'
+      const kindCategory = item.bill.kind === 'subscription' ? 'Subscriptions' : 'Bills & Utilities'
       const categoryId = categories.data?.find((c) => c.name === kindCategory && c.kind === 'expense')?.id ?? null
       const id = await markBillPaid(item.bill, paidOn, categoryId)
       setLastMarked({ id, name: item.bill.name })

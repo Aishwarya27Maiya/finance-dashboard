@@ -1,8 +1,9 @@
 import { clsx } from 'clsx'
 import { ArrowRight, Plus } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Segmented } from '@/components/form'
+import { PeriodPicker } from '@/components/PeriodPicker'
 import { monthKeys, monthlyTotals } from '@/features/analytics/calc'
 import { useAccounts, useBalances } from '@/features/accounts/api'
 import { CardVisual, defaultCardColor } from '@/features/accounts/CardVisual'
@@ -24,7 +25,7 @@ import { KpiTiles } from '@/features/dashboard/KpiTiles'
 import { useGoals } from '@/features/goals/api'
 import { useConverter } from '@/features/rates/api'
 import { useBills } from '@/features/subscriptions/api'
-import { useTransactions } from '@/features/transactions/api'
+import { signedAmount, useTransactions } from '@/features/transactions/api'
 import { useAuth } from '@/lib/auth'
 import { addDays, formatDay, monthRange, todayISO } from '@/lib/dates'
 import { formatMoney } from '@/lib/money'
@@ -33,21 +34,28 @@ import { usePreferences } from '@/lib/preferences'
 import { isCard } from '@/lib/types'
 
 /*
-  The dashboard: one month at a glance (the month picked in the top bar).
+  The dashboard: one month at a glance (the month picked in the top bar, or
+  with the Month filter on "All months", that whole year: ?period=year).
 
   When you're looking at the current month, comparisons use the same number
   of days of last month (Dec 1–3 vs Nov 1–3), so early in the month you're
   not comparing three days of spending with a whole month.
 */
 export function DashboardPage() {
-  const { month, currentMonth, leaveOutTrips, setLeaveOutTrips } = usePreferences()
+  const { month, setMonth, currentMonth, leaveOutTrips, setLeaveOutTrips } = usePreferences()
   const { user, profile } = useAuth()
   const today = todayISO()
-  const { from, to } = monthRange(month)
-  const isCurrent = month === currentMonth
+  const [params, setParams] = useSearchParams()
+  const wholeYear = params.get('period') === 'year'
+  const year = month.slice(0, 4)
+  const { from, to } = wholeYear ? { from: `${year}-01-01`, to: `${year}-12-31` } : monthRange(month)
+  const isCurrent = wholeYear ? year === currentMonth.slice(0, 4) : month === currentMonth
+  // "December 2026" or "2026", and what "this" means in the sentences below
+  const periodName = wholeYear ? year : formatMonth(month)
+  const unit = wholeYear ? 'year' : 'month'
 
-  // Load twelve months, enough for the 12-month chart and last month's comparison
-  const loadFrom = monthRange(shiftMonth(month, -11)).from
+  // Load twelve months (or this year and last), enough for the 12-month chart and the comparison
+  const loadFrom = wholeYear ? `${Number(year) - 1}-01-01` : monthRange(shiftMonth(month, -11)).from
   const transactions = useTransactions(loadFrom, to)
   const { display, toDisplay } = useConverter(loadFrom, to)
   const accounts = useAccounts()
@@ -56,7 +64,16 @@ export function DashboardPage() {
   const bills = useBills()
   const goals = useGoals()
 
-  const [range, setRange] = useState('30d')
+  const [range, setRange] = useState(wholeYear ? '12m' : '30d')
+  function choosePeriod(m, all) {
+    setMonth(m)
+    const next = new URLSearchParams(params)
+    if (all) next.set('period', 'year')
+    else next.delete('period')
+    setParams(next, { replace: true })
+    // A whole year reads best month by month
+    if (all) setRange('12m')
+  }
   const loaded = useMemo(() => transactions.data ?? [], [transactions.data])
   const hasTrips = loaded.some((t) => t.trip_id)
   // With "Leave out trips" on, trip purchases don't count towards any total on this page
@@ -64,15 +81,20 @@ export function DashboardPage() {
 
   // The period being shown, and the matching period it is compared with
   const prevMonth = shiftMonth(month, -1)
+  const prevYear = String(Number(year) - 1)
   const periodEnd = isCurrent && today < to ? today : to
-  const prev = monthRange(prevMonth)
-  const prevEnd = isCurrent ? minDate(addDays(prev.from, daysOfMonth(periodEnd) - 1), prev.to) : prev.to
-  const comparedWith = isCurrent
-    ? `the same days of ${formatMonth(prevMonth, 'short')}`
-    : formatMonth(prevMonth, 'short')
+  const prev = wholeYear ? { from: `${prevYear}-01-01`, to: `${prevYear}-12-31` } : monthRange(prevMonth)
+  const prevEnd = !isCurrent
+    ? prev.to
+    : wholeYear
+      ? minDate(`${prevYear}${periodEnd.slice(4)}`, prev.to) // Jan 1 – Dec 4 vs the same days last year
+      : minDate(addDays(prev.from, daysOfMonth(periodEnd) - 1), prev.to)
+  const prevName = wholeYear ? prevYear : formatMonth(prevMonth, 'short')
+  const comparedWith = isCurrent ? `the same days of ${prevName}` : prevName
 
   const now = useMemo(() => totalsBetween(txs, from, periodEnd, toDisplay), [txs, from, periodEnd, toDisplay])
-  const before = useMemo(() => totalsBetween(txs, prev.from, prevEnd, toDisplay), [txs, prev.from, prevEnd, toDisplay])
+  const prevFrom = prev.from
+  const before = useMemo(() => totalsBetween(txs, prevFrom, prevEnd, toDisplay), [txs, prevFrom, prevEnd, toDisplay])
 
   const netBalance = useMemo(() => {
     if (!accounts.data || !balances.data) return null
@@ -88,7 +110,8 @@ export function DashboardPage() {
 
   // Balance at the end of each month, worked back from today (so only for the current month).
   // Used to compare today's balance with the end of last month.
-  const months = useMemo(() => monthKeys(month, 2), [month])
+  // Always this month and last, worked back from today's balance (the balance is today's, whatever period is picked)
+  const months = useMemo(() => monthKeys(currentMonth, 2), [currentMonth])
   const allRows = useMemo(() => monthlyTotals(loaded, months, toDisplay), [loaded, months, toDisplay])
   const balances6 = isCurrent && netBalance != null ? balanceSeries(netBalance, allRows) : null
 
@@ -125,9 +148,10 @@ export function DashboardPage() {
     const pct = value == null || previous == null ? null : percentChange(value, previous)
     return pct == null ? null : { amount: pct, unit: '%', good: pct > 0 === upIsGood, against: shortCompared }
   }
-  const prevLabel = formatMonth(prevMonth, 'short').split(' ')[0]
+  const prevLabel = wholeYear ? prevYear : formatMonth(prevMonth, 'short').split(' ')[0]
   // "same days of Nov" fits a tile better than the full "the same days of Nov 2026"
-  const shortCompared = isCurrent ? `same days of ${prevLabel}` : formatMonth(prevMonth, 'short')
+  const shortCompared = isCurrent ? `same days of ${prevLabel}` : prevName
+  const yearParam = wholeYear ? '&period=year' : ''
 
   const tiles = () => [
     {
@@ -138,7 +162,10 @@ export function DashboardPage() {
       format: money,
       change:
         balances6 && percentChange(netBalance, balances6.at(-2)) != null
-          ? { ...change(netBalance, balances6.at(-2), true), against: `end of ${prevLabel}` }
+          ? {
+              ...change(netBalance, balances6.at(-2), true),
+              against: `end of ${formatMonth(shiftMonth(currentMonth, -1), 'short').split(' ')[0]}`,
+            }
           : null,
       note: accounts.data?.length === 0 ? 'Add an account to see this' : 'Today, all accounts together',
       link: { to: '/accounts', label: 'See accounts' },
@@ -146,27 +173,27 @@ export function DashboardPage() {
     {
       tone: 'mint',
       label: 'Money in',
-      tip: 'Income this month. Moving money between your own accounts doesn’t count.',
+      tip: `Income this ${unit}. Moving money between your own accounts doesn’t count.`,
       value: now.income,
       format: money,
       change: change(now.income, before.income, true),
       note: `Nothing in ${prevLabel} to compare with`,
-      link: { to: '/transactions?type=income', label: 'See income' },
+      link: { to: `/transactions?type=income${yearParam}`, label: 'See income' },
     },
     {
       tone: 'coral',
       label: 'Money out',
-      tip: 'Spending this month. Moving money between your own accounts doesn’t count.',
+      tip: `Spending this ${unit}. Moving money between your own accounts doesn’t count.`,
       value: now.spent,
       format: money,
       change: change(now.spent, before.spent, false),
       note: `Nothing in ${prevLabel} to compare with`,
-      link: { to: '/transactions?type=expense', label: 'See spending' },
+      link: { to: `/transactions?type=expense${yearParam}`, label: 'See spending' },
     },
     {
       tone: 'lemon',
       label: 'Savings rate',
-      tip: 'The share of money in that you kept this month.',
+      tip: `The share of money in that you kept this ${unit}.`,
       value: rate,
       format: (v) => `${Math.round(v)}%`,
       // A rate is compared in points: 40% → 45% is "5 pts"
@@ -189,8 +216,8 @@ export function DashboardPage() {
               {loading
                 ? 'Adding things up…'
                 : now.spent === 0 && now.income === 0
-                  ? `Nothing recorded for ${formatMonth(month)} yet.`
-                  : `${isCurrent ? 'So far this month' : `In ${formatMonth(month)}`} you spent ${formatMoney(now.spent, display)}${
+                  ? `Nothing recorded for ${periodName} yet.`
+                  : `${isCurrent ? `So far this ${unit}` : `In ${periodName}`} you spent ${formatMoney(now.spent, display)}${
                       spentChange == null || Math.round(spentChange) === 0
                         ? '.'
                         : `, ${Math.abs(Math.round(spentChange))}% ${spentChange > 0 ? 'more' : 'less'} than ${comparedWith}.`
@@ -213,6 +240,9 @@ export function DashboardPage() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-4">
+          <div className="flex gap-2">
+            <PeriodPicker month={month} wholeYear={wholeYear} currentMonth={currentMonth} onChange={choosePeriod} />
+          </div>
           {(hasTrips || leaveOutTrips) && (
             <label className="flex items-center gap-2 text-sm text-muted">
               <input
@@ -243,7 +273,8 @@ export function DashboardPage() {
           items={byCategory}
           slotOf={slotOf}
           currency={display}
-          period={isCurrent ? `${formatMonth(month)} so far` : formatMonth(month)}
+          period={isCurrent ? `${periodName} so far` : periodName}
+          emptyText={`No spending recorded for this ${unit} yet.`}
         />
       </div>
 
@@ -256,7 +287,7 @@ export function DashboardPage() {
           toDisplay={toDisplay}
           display={display}
           categoryName={categoryName}
-          periodLabel={isCurrent ? `${formatMonth(month)} so far` : formatMonth(month)}
+          periodLabel={isCurrent ? `${periodName} so far` : periodName}
         />
         <UpcomingBills
           bills={bills.data ?? []}
@@ -273,6 +304,7 @@ export function DashboardPage() {
           txs={loaded.filter((t) => t.occurred_on >= from && t.occurred_on <= to).slice(0, 6)}
           categoryName={categoryName}
           accounts={accounts.data ?? []}
+          wholeYear={wholeYear}
         />
         <GoalsPanel goals={goals.data ?? []} loading={goals.isPending} />
       </div>
@@ -441,8 +473,9 @@ function UpcomingBills({ bills, loading, myId, today, display, toDisplay }) {
   const [who, setWho] = useState('all')
   const hasPartnerBills = bills.some((b) => b.paid_by !== myId)
 
+  // Like Subscriptions & bills, leaves out items marked cancelled or "Still using? No"
   const upcoming = bills
-    .filter((b) => b.active && b.next_due_on)
+    .filter((b) => b.active && b.still_using && b.next_due_on)
     .map((b) => ({ ...b, due: nextDue(b.next_due_on, b.frequency, today) }))
     .filter((b) => daysUntil(b.due, today) <= 30)
     .filter((b) => who === 'all' || (who === 'me') === (b.paid_by === myId))
@@ -486,24 +519,30 @@ function UpcomingBills({ bills, loading, myId, today, display, toDisplay }) {
               const days = daysUntil(b.due, today)
               const partner = b.paid_by !== myId
               return (
-                <li key={b.id} className="flex items-center justify-between gap-4 py-2.5 text-sm">
-                  <div className="min-w-0">
-                    <p className="truncate font-medium">{b.name}</p>
-                    <p className="text-xs text-muted">
-                      {formatDay(b.due)} · {days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`}
-                      {b.is_shared && ' · Shared'}
-                    </p>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    {partner ? (
-                      <>
-                        <p className="text-muted">Paid by partner</p>
-                        <p className="text-xs text-faint tabular">{formatMoney(0, display)} to you</p>
-                      </>
-                    ) : (
-                      <p className="tabular">{formatMoney(b.amount, b.currency)}</p>
-                    )}
-                  </div>
+                <li key={b.id}>
+                  {/* Opens this bill on Subscriptions & bills (your partner's: just the page) */}
+                  <Link
+                    to={b.user_id === myId ? `/subscriptions?edit=${b.id}` : '/subscriptions'}
+                    className="-mx-2 flex items-center justify-between gap-4 rounded-lg px-2 py-2.5 text-sm hover:bg-sunken"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">{b.name}</p>
+                      <p className="text-xs text-muted">
+                        {formatDay(b.due)} · {days === 0 ? 'today' : days === 1 ? 'tomorrow' : `in ${days} days`}
+                        {b.is_shared && ' · Shared'}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      {partner ? (
+                        <>
+                          <p className="text-muted">Paid by partner</p>
+                          <p className="text-xs text-faint tabular">{formatMoney(0, display)} to you</p>
+                        </>
+                      ) : (
+                        <p className="tabular">{formatMoney(b.amount, b.currency)}</p>
+                      )}
+                    </div>
+                  </Link>
                 </li>
               )
             })}
@@ -520,7 +559,7 @@ function UpcomingBills({ bills, loading, myId, today, display, toDisplay }) {
   )
 }
 
-function RecentTransactions({ txs, categoryName, accounts }) {
+function RecentTransactions({ txs, categoryName, accounts, wholeYear }) {
   return (
     <Panel title="Recent transactions" action={{ to: '/transactions', label: 'See all' }}>
       {txs.length === 0 ? (
@@ -534,24 +573,32 @@ function RecentTransactions({ txs, categoryName, accounts }) {
       ) : (
         <ul className="divide-y divide-line">
           {txs.map((t) => (
-            <li key={t.id} className="flex items-center justify-between gap-4 py-2.5 text-sm">
-              <div className="min-w-0">
-                <p className="truncate font-medium">{t.merchant || t.note || categoryName(t.category_id)}</p>
-                <p className="truncate text-xs text-muted">
-                  {formatDay(t.occurred_on)} · {t.type === 'transfer' ? 'Transfer' : categoryName(t.category_id)}
-                  {t.account_id && ` · ${accounts.find((a) => a.id === t.account_id)?.name ?? ''}`}
-                </p>
-              </div>
-              <p
-                className={clsx(
-                  'shrink-0 tabular',
-                  t.type === 'income' && 'text-positive',
-                  t.type === 'transfer' && 'text-muted',
-                )}
+            <li key={t.id}>
+              {/* Opens this transaction's edit form on the Transactions page */}
+              <Link
+                to={`/transactions?edit=${t.id}${wholeYear ? '&period=year' : ''}`}
+                className="-mx-2 flex items-center justify-between gap-4 rounded-lg px-2 py-2.5 text-sm hover:bg-sunken"
               >
-                {t.type === 'income' ? '+' : t.type === 'expense' ? '−' : ''}
-                {formatMoney(t.amount, t.currency)}
-              </p>
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{t.merchant || t.note || categoryName(t.category_id)}</p>
+                  <p className="truncate text-xs text-muted">
+                    {formatDay(t.occurred_on)} ·{' '}
+                    {t.type === 'transfer' && !t.category_id ? 'Transfer' : categoryName(t.category_id)}
+                    {t.refund && ' · Refund'}
+                    {(t.account_id ?? t.transfer_account_id) &&
+                      ` · ${accounts.find((a) => a.id === (t.account_id ?? t.transfer_account_id))?.name ?? ''}`}
+                  </p>
+                </div>
+                <p
+                  className={clsx(
+                    'shrink-0 tabular',
+                    (t.type === 'income' || t.refund) && 'text-positive',
+                    t.type === 'transfer' && 'text-muted',
+                  )}
+                >
+                  {formatMoney(signedAmount(t), t.currency, { signed: t.type !== 'transfer' })}
+                </p>
+              </Link>
             </li>
           ))}
         </ul>
@@ -579,24 +626,31 @@ function GoalsPanel({ goals, loading }) {
             const pct = g.target_amount > 0 ? Math.min((g.saved_amount / g.target_amount) * 100, 100) : 0
             return (
               <li key={g.id}>
-                <div className="flex items-baseline justify-between gap-3 text-sm">
-                  <span className="truncate font-medium">{g.name}</span>
-                  <span className="shrink-0 text-muted tabular">{Math.round(pct)}%</span>
-                </div>
-                <div
-                  className="mt-1.5 h-2 rounded-full bg-sunken"
-                  role="progressbar"
-                  aria-label={`${g.name} progress`}
-                  aria-valuenow={Math.round(pct)}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
+                {/* The whole goal opens the Goals page, where you add money or change it */}
+                <Link
+                  to="/goals"
+                  aria-label={`${g.name}: ${Math.round(pct)}% saved. Open Goals`}
+                  className="-m-2 block rounded-lg p-2 hover:bg-sunken"
                 >
-                  <div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
-                </div>
-                <p className="mt-1 text-xs text-muted tabular">
-                  {formatMoney(g.saved_amount, g.currency)} of {formatMoney(g.target_amount, g.currency)}
-                  {g.target_date && ` by ${formatDay(g.target_date)}`}
-                </p>
+                  <div className="flex items-baseline justify-between gap-3 text-sm">
+                    <span className="truncate font-medium">{g.name}</span>
+                    <span className="shrink-0 text-muted tabular">{Math.round(pct)}%</span>
+                  </div>
+                  <div
+                    className="mt-1.5 h-2 rounded-full bg-sunken"
+                    role="progressbar"
+                    aria-label={`${g.name} progress`}
+                    aria-valuenow={Math.round(pct)}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                  >
+                    <div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
+                  </div>
+                  <p className="mt-1 text-xs text-muted tabular">
+                    {formatMoney(g.saved_amount, g.currency)} of {formatMoney(g.target_amount, g.currency)}
+                    {g.target_date && ` by ${formatDay(g.target_date)}`}
+                  </p>
+                </Link>
               </li>
             )
           })}

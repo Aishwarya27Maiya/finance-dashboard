@@ -2,8 +2,10 @@ import { clsx } from 'clsx'
 import { Check } from 'lucide-react'
 import { useState } from 'react'
 import { Button, FormMessage, Segmented, SelectField, TextField } from '@/components/form'
-import { deleteAccount, saveAccount, setAccountArchived } from '@/features/accounts/api'
+import { deleteAccount, saveAccount, setAccountArchived, useBalances } from '@/features/accounts/api'
+import { openingForToday } from '@/features/accounts/calc'
 import { cardSwatches, defaultCardColor } from '@/features/accounts/CardVisual'
+import { formatMoney } from '@/lib/money'
 import { accountKindLabels, isCard } from '@/lib/types'
 
 /** Add or edit an account. Pass `account` to edit. */
@@ -16,6 +18,10 @@ export function AccountForm({ account, onDone }) {
   const [last4, setLast4] = useState(account?.last4 ?? '')
   const [color, setColor] = useState(account?.color ?? defaultCardColor)
   const [busy, setBusy] = useState(false)
+  const [today, setToday] = useState('')
+  const balances = useBalances()
+  // What the app shows for this account now (editing only)
+  const balanceNow = account ? balances.data?.get(account.id) : undefined
   const [error, setError] = useState(null)
 
   const card = isCard(kind)
@@ -113,11 +119,32 @@ export function AccountForm({ account, onDone }) {
         </div>
       </div>
 
+      {account && balanceNow != null && (
+        <TextField
+          label="Balance today (optional)"
+          inputMode="decimal"
+          value={today}
+          onChange={(e) => {
+            setToday(e.target.value)
+            const v = Number(e.target.value.replace(/,/g, ''))
+            if (e.target.value.trim() && Number.isFinite(v))
+              setOpening(String(openingForToday(v, balanceNow, account.opening_balance)))
+            else setOpening(String(account.opening_balance))
+          }}
+          hint={`The app shows ${formatMoney(balanceNow, account.currency)}. Type what your bank shows today${
+            kind === 'credit_card' || kind === 'loan' ? ' (what you owe, as a minus number)' : ''
+          } and the starting balance below is set so they match.`}
+        />
+      )}
+
       <TextField
         label="Starting balance"
         inputMode="decimal"
         value={opening}
-        onChange={(e) => setOpening(e.target.value)}
+        onChange={(e) => {
+          setOpening(e.target.value)
+          setToday('')
+        }}
         hint={
           kind === 'credit_card' || kind === 'loan'
             ? 'What you owe before the transactions you add, as a negative number (e.g. −420).'

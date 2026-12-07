@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { keys, queryClient } from '@/lib/queries'
 import { supabase } from '@/lib/supabase'
+import { merchantKey } from '@/features/import/parse'
 
 /*
   Bills and subscriptions: yours, plus items your partner marked Shared
@@ -54,6 +55,39 @@ export async function addSuggestedSubscription(s) {
   await queryClient.invalidateQueries({ queryKey: keys.bills })
 }
 
+/** Adds the items found in your Subscriptions category (see subscriptionsFromCategory) */
+export async function addFromCategory(items) {
+  if (!items.length) return
+  const { error } = await supabase.from('bills_subscriptions').insert(
+    items.map((s) => ({
+      name: s.name,
+      kind: 'subscription',
+      group_name: s.group,
+      amount: s.amount,
+      currency: s.currency,
+      frequency: s.frequency,
+      next_due_on: s.nextDue,
+      account_id: s.accountId,
+      active: s.active,
+    })),
+  )
+  if (error) throw new Error(error.message)
+  await queryClient.invalidateQueries({ queryKey: keys.bills })
+}
+
+/** Applies tidyCodedItems(): fixes the kept items, removes the duplicates */
+export async function tidyItems({ update, remove }) {
+  for (const { id, values } of update) {
+    const { error } = await supabase.from('bills_subscriptions').update(values).eq('id', id)
+    if (error) throw new Error(error.message)
+  }
+  if (remove.length) {
+    const { error } = await supabase.from('bills_subscriptions').delete().in('id', remove)
+    if (error) throw new Error(error.message)
+  }
+  if (update.length || remove.length) await queryClient.invalidateQueries({ queryKey: keys.bills })
+}
+
 /**
  * Add or edit a bill. A Shared item is linked to your household so your partner
  * can see it, and either of you can pay it. A private item is always paid by you.
@@ -82,12 +116,23 @@ export async function updateBill(id, change) {
   await queryClient.invalidateQueries({ queryKey: keys.bills })
 }
 
-/** Deleting keeps past transactions; they just lose the link to this bill. */
-export async function deleteBill(id) {
-  const { error } = await supabase.from('bills_subscriptions').delete().eq('id', id)
+/**
+ * Deleting keeps past transactions; they just lose the link to this bill.
+ * The name is remembered on this device (see dismissedKey), so the automatic adding
+ * from your Subscriptions category doesn't put it straight back.
+ */
+export async function deleteBill(bill) {
+  const { error } = await supabase.from('bills_subscriptions').delete().eq('id', bill.id)
   if (error) throw new Error(error.message)
+  const key = dismissedKey(bill.user_id)
+  const dismissed = new Set(JSON.parse(localStorage.getItem(key) ?? '[]'))
+  dismissed.add(merchantKey(bill.name))
+  localStorage.setItem(key, JSON.stringify([...dismissed]))
   await queryClient.invalidateQueries({ queryKey: keys.bills })
 }
+
+/** localStorage key: names of items you deleted, so they're not added again from your transactions */
+export const dismissedKey = (userId) => `bills-dismissed:${userId}`
 
 /** Your household and partner, or null if you haven't linked a partner yet */
 export function useHousehold(myId) {

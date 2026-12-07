@@ -45,8 +45,8 @@ export function GoalsPage() {
     <div className="max-w-6xl space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <p className="max-w-prose text-muted">
-          What you’re saving for. With a deadline, each goal shows whether you’re on track and what to put aside each
-          month.
+          What you’re saving for. With a deadline, each goal shows whether you’re on track and roughly how much a month
+          gets you there. Save more some months and less in others: it’s the total by the deadline that counts.
         </p>
         <Button onClick={() => setEditing('new')}>
           <Plus size={16} aria-hidden /> Add goal
@@ -85,10 +85,10 @@ export function GoalsPage() {
                 note: `For ${open.length} goal${open.length === 1 ? '' : 's'} not reached yet`,
               },
               {
-                label: 'Put aside each month',
+                label: 'About a month, on average',
                 value: withPlan.reduce((s, g) => s + inDisplay(statuses.get(g.id).perMonth, g.currency), 0),
                 kind: 'money',
-                note: 'To reach every goal by its deadline',
+                note: 'A guide to reach every goal by its deadline, not a fixed amount',
               },
               {
                 label: 'Behind',
@@ -211,10 +211,11 @@ function planText(goal, info, money) {
       return `${money(info.remaining)} to go. Add a deadline to see a monthly plan.`
     case 'missed':
       return `The deadline was ${by}, with ${money(info.remaining)} still to go. Set a new date to get a plan.`
+    // perMonth is an average, not a fixed amount: any mix of months that adds up works
     case 'behind':
-      return `${money(info.behindBy)} behind. Save ${money(info.perMonth)} a month to reach it by ${by}.`
+      return `${money(info.behindBy)} behind. ${money(info.remaining)} left to save by ${by}, about ${money(info.perMonth)} a month on average.`
     default:
-      return `Save ${money(info.perMonth)} a month to reach it by ${by}.`
+      return `${money(info.remaining)} left to save by ${by}. That’s about ${money(info.perMonth)} a month on average, but any mix of bigger and smaller months works.`
   }
 }
 

@@ -62,7 +62,7 @@ async function expectError(name, fn) {
 
 const n = async (uid, t) => (await as(uid, `select count(*)::int c from public.${t}`)).rows[0].c
 check('signup creates profile', (await n(A, 'profiles')) === 1)
-check('signup creates 15 categories', (await n(A, 'categories')) === 15)
+check('signup creates 25 categories', (await n(A, 'categories')) === 25)
 
 // Private data
 await as(A, `insert into public.accounts (name, kind, last4) values ('Chase', 'credit_card', '1234')`)
@@ -220,6 +220,149 @@ await expectError('a goal needs a target above 0', () =>
 )
 await as(A, `delete from public.goals where id = $1`, [goal.id])
 check('A can delete a goal', (await n(A, 'goals')) === 0)
+
+// Migration 6 on someone who signed up with the old category list
+const D = '00000000-0000-0000-0000-00000000000d'
+await db.query(`insert into auth.users values ($1, 'd@x.com', '{}')`, [D])
+await db.query(`delete from public.categories where user_id = $1`, [D])
+await db.query(
+  `insert into public.categories (user_id, kind, name)
+   select $1, 'expense', unnest(array['Dining out','Gifts','Utilities','Health','Shopping','Groceries'])`,
+  [D],
+)
+const catD = async (name) =>
+  (await db.query(`select id from public.categories where user_id = $1 and name = $2`, [D, name])).rows[0]?.id
+await as(
+  D,
+  `insert into public.transactions (type, amount, currency, occurred_on, category_id) values ('expense', 20, 'USD', '2026-11-02', $1)`,
+  [await catD('Dining out')],
+)
+await as(
+  D,
+  `insert into public.transactions (type, amount, currency, occurred_on, category_id) values ('expense', 30, 'USD', '2026-11-03', $1)`,
+  [await catD('Health')],
+)
+await as(D, `insert into public.budgets (category_id, month, amount, currency) values ($1, '2026-11-01', 100, 'USD')`, [
+  await catD('Dining out'),
+])
+// Card payments: money in on a card, "Payment Thank You" on another account, and a refund already categorised
+await db.query(`insert into public.categories (user_id, kind, name) values ($1, 'income', 'Refunds')`, [D])
+await as(D, `insert into public.accounts (name, kind) values ('Sapphire', 'credit_card'), ('Checking', 'bank')`)
+const accD = async (name) => (await as(D, `select id from public.accounts where name = $1`, [name])).rows[0].id
+const refundsD = (await db.query(`select id from public.categories where user_id = $1 and name = 'Refunds'`, [D]))
+  .rows[0].id
+await as(
+  D,
+  `insert into public.transactions (type, amount, currency, occurred_on, account_id, merchant, category_id) values
+     ('income', 500, 'USD', '2026-11-05', $1, 'AUTOPAY', null),
+     ('income', 40, 'USD', '2026-11-06', $1, 'AMAZON RETURN', $3),
+     ('income', 300, 'USD', '2026-11-07', $2, 'Payment Thank You-Mobile', null),
+     ('expense', 500, 'USD', '2026-11-08', $2, 'CHASE CREDIT CRD AUTOPAY', null),
+     ('expense', 90, 'USD', '2026-11-09', $2, 'PG&E AUTOPAY', null)`,
+  [await accD('Sapphire'), await accD('Checking'), refundsD],
+)
+// A user with their own Subscriptions category and an Amazon Prime charge filed as Shopping (user A)
+const shopA = (await as(A, `select id from public.categories where name = 'Shopping'`)).rows[0].id
+await as(
+  A,
+  `insert into public.transactions (type, amount, currency, occurred_on, merchant, category_id) values
+     ('expense', 14.99, 'USD', '2026-11-10', 'Amazon Prime*2K4AB12', $1),
+     ('expense', 25.00, 'USD', '2026-11-11', 'AMAZON MKTPL*XY99', $1),
+     ('expense', 65.00, 'USD', '2026-11-12', 'COSTCO *ANNUAL RENEWAL', $1)`,
+  [shopA],
+)
+const migration6 = fs.readFileSync(path.join(dir, '20261203000006_card_categories.sql'), 'utf8')
+await db.exec(migration6)
+await db.exec(migration6) // safe to run twice
+const namesD = (await db.query(`select name from public.categories where user_id = $1 order by name`, [D])).rows.map(
+  (r) => r.name,
+)
+check(
+  'migration 6: card categories in, old ones out',
+  JSON.stringify(namesD) ===
+    JSON.stringify([
+      'Bills & Utilities',
+      'Entertainment',
+      'Food & Drink',
+      'Gas',
+      'Gifts & Donations',
+      'Groceries',
+      'Health & Wellness',
+      'Home',
+      'Investment',
+      'Other',
+      'Payment done',
+      'Personal',
+      'Professional Services',
+      'Refunds',
+      'Rent',
+      'Shopping',
+      'Tax',
+      'Tax',
+      'Transfer to India',
+      'Travel',
+    ]),
+)
+const txD = (
+  await as(
+    D,
+    `select t.amount, c.name from public.transactions t left join public.categories c on c.id = t.category_id where t.type = 'expense' and t.merchant is null order by t.occurred_on`,
+  )
+).rows
+check('migration 6: Dining out transactions are now Food & Drink', txD[0].name === 'Food & Drink')
+check('migration 6: Health transactions are uncategorised, not deleted', txD.length === 2 && txD[1].name === null)
+check('migration 6: Dining out budget kept as Food & Drink', (await n(D, 'budgets')) === 1)
+check('migration 6: other users keep their own categories', (await n(A, 'categories')) === 25)
+
+const paymentsD = (
+  await as(
+    D,
+    `select t.merchant, t.type, fa.name as from_account, ta.name as to_account, c.name as category
+       from public.transactions t
+       left join public.categories c on c.id = t.category_id
+       left join public.accounts fa on fa.id = t.account_id
+       left join public.accounts ta on ta.id = t.transfer_account_id
+      where t.merchant is not null
+      order by t.occurred_on`,
+  )
+).rows.map((r) => [r.merchant, r.type, r.from_account, r.to_account, r.category].join(' | '))
+check(
+  'migration 6: card payments become Payment done transfers, everything else kept',
+  JSON.stringify(paymentsD) ===
+    JSON.stringify([
+      'AUTOPAY | transfer |  | Sapphire | Payment done',
+      'AMAZON RETURN | income | Sapphire |  | Refunds',
+      'Payment Thank You-Mobile | transfer |  | Checking | Payment done',
+      'CHASE CREDIT CRD AUTOPAY | transfer | Checking |  | Payment done',
+      'PG&E AUTOPAY | expense | Checking |  | ',
+    ]),
+)
+const balancesD = (
+  await as(
+    D,
+    `select a.name, b.balance from public.account_balances b join public.accounts a on a.id = b.account_id order by a.name`,
+  )
+).rows.map((r) => `${r.name} ${r.balance}`)
+check(
+  'migration 6: balances unchanged by the switch to transfers',
+  JSON.stringify(balancesD) === JSON.stringify(['Checking -290.00', 'Sapphire 540.00']),
+)
+
+const primeA = (
+  await as(
+    A,
+    `select t.merchant, c.name from public.transactions t join public.categories c on c.id = t.category_id where t.merchant ilike 'amazon%' or t.merchant ilike 'costco%' order by t.occurred_on`,
+  )
+).rows.map((r) => `${r.merchant}: ${r.name}`)
+check(
+  'migration 6: Amazon Prime and Costco renewal move to Subscriptions, other Amazon stays Shopping',
+  JSON.stringify(primeA) ===
+    JSON.stringify([
+      'Amazon Prime*2K4AB12: Subscriptions',
+      'AMAZON MKTPL*XY99: Shopping',
+      'COSTCO *ANNUAL RENEWAL: Subscriptions',
+    ]),
+)
 
 // anon (not signed in) sees nothing
 await db.exec(`set role anon`)

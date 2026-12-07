@@ -2,16 +2,29 @@ import { useQuery } from '@tanstack/react-query'
 import { fetchAll, keys, queryClient } from '@/lib/queries'
 import { supabase } from '@/lib/supabase'
 
+// category(kind) tells a refund apart: money in filed under a spending category
 export const transactionColumns =
-  'id, occurred_on, type, amount, currency, account_id, transfer_account_id, transfer_amount, category_id, trip_id, bill_id, merchant, note, import_hash, created_at'
+  'id, occurred_on, type, amount, currency, account_id, transfer_account_id, transfer_amount, category_id, trip_id, bill_id, merchant, note, import_hash, created_at, category:categories(kind)'
 
-export function toTransaction(row) {
+/**
+ * A saved row as the app uses it. A refund (money in filed under a spending
+ * category, like an Airbnb refund under Travel) is saved as income, because amounts
+ * are always positive in the database. Here it becomes negative spending, marked
+ * `refund: true`, so every total of spending and every category sum takes it off
+ * without needing to know about refunds. Lists show it as money back (+).
+ */
+export function toTransaction({ category, ...row }) {
+  const amount = Number(row.amount)
+  const refund = row.type === 'income' && category?.kind === 'expense'
   return {
     ...row,
-    amount: Number(row.amount),
+    ...(refund ? { type: 'expense', amount: -amount, refund: true } : { amount }),
     transfer_amount: row.transfer_amount == null ? null : Number(row.transfer_amount),
   }
 }
+
+/** The amount with its sign as a list shows it: money out negative, money in and refunds positive */
+export const signedAmount = (t) => (t.type === 'expense' ? -t.amount : t.amount)
 
 /** Transactions between two dates (inclusive), newest first */
 export function useTransactions(from, to) {
@@ -47,7 +60,7 @@ function clean(input) {
     ...input,
     merchant: input.merchant?.trim() || null,
     note: input.note?.trim() || null,
-    category_id: isTransfer ? null : input.category_id,
+    category_id: input.category_id ?? null, // transfers can carry one too, e.g. Payment done
     transfer_account_id: isTransfer ? input.transfer_account_id : null,
     transfer_amount: isTransfer ? input.transfer_amount : null,
   }
@@ -86,6 +99,18 @@ export async function importTransactions(rows) {
   }
   await refreshTransactions()
   return saved
+}
+
+/** Deletes many transactions at once (used to undo an import), 200 ids per request */
+export async function deleteTransactions(ids) {
+  for (let i = 0; i < ids.length; i += 200) {
+    const { error } = await supabase
+      .from('transactions')
+      .delete()
+      .in('id', ids.slice(i, i + 200))
+    if (error) throw new Error(error.message)
+  }
+  await refreshTransactions()
 }
 
 export async function refreshTransactions() {

@@ -47,7 +47,7 @@ export function balanceSeries(current, rows) {
   let balance = current
   for (let i = rows.length - 1; i >= 0; i--) {
     out[i] = balance
-    balance -= rows[i].income - rows[i].spent
+    balance -= rows[i].income - rows[i].spent + (rows[i].outside ?? 0)
   }
   return out
 }
@@ -134,7 +134,14 @@ export function spendingByCategory(txs, from, to, convert, nameOf, limit = 6) {
     amount,
     share: (amount / total) * 100,
   }))
-  if (rest > 0) list.push({ id: 'rest', name: 'Everything else', amount: rest, share: (rest / total) * 100 })
+  if (rest > 0)
+    list.push({
+      id: 'rest',
+      name: 'Everything else',
+      amount: rest,
+      share: (rest / total) * 100,
+      ids: sorted.slice(limit - 1).map(([id]) => id), // the categories folded in, so it can be picked
+    })
   return list
 }
 

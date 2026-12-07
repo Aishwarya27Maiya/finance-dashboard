@@ -27,6 +27,28 @@ export function useAllInvestments() {
   })
 }
 
+/**
+ * Transactions filed under your Investment category (Robinhood transfers and the
+ * like). Keyed under 'transactions', so saving or importing transactions refreshes it.
+ */
+export function useInvestmentTransactions(categoryIds) {
+  return useQuery({
+    queryKey: [...keys.transactions, 'investment', categoryIds.join(',')],
+    enabled: categoryIds.length > 0,
+    queryFn: async () => {
+      const rows = await fetchAll((start, end) =>
+        supabase
+          .from('transactions')
+          .select('id, occurred_on, type, amount, currency, account_id, transfer_account_id, merchant, category_id')
+          .in('category_id', categoryIds)
+          .order('occurred_on')
+          .range(start, end),
+      )
+      return rows.map((r) => ({ ...r, amount: Number(r.amount) }))
+    },
+  })
+}
+
 const refresh = () => queryClient.invalidateQueries({ queryKey: keys.allInvestments })
 
 export async function saveInvestment(input, id) {

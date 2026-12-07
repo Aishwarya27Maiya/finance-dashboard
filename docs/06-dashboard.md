@@ -2,10 +2,20 @@
 
 The dashboard (`src/pages/DashboardPage.jsx`) shows one month: the month picked in the top bar.
 
+**Month and Year filters** (`src/components/PeriodPicker.jsx`, shared with the Transactions page) sit at
+the top right. Picking a month or year moves the top bar too, so every page stays on the same month.
+**All months** shows that whole year (`?period=year` in the address):
+
+- Money in, Money out and Savings rate are for the year, compared with last year: the same days of it
+  while the year isn't over (Jan 1 – Dec 4 vs Jan 1 – Dec 4), or the whole year once it is.
+- The cash flow chart switches to 12 months; the donut, Cards and Recent transactions cover the year.
+- Balance across accounts is always today's, compared with the end of last month.
+
 ## Where the numbers come from
 
 1. **Load:** the page loads twelve months of transactions, ending with the month you're viewing
    (`useTransactions`). That covers the 12-month chart and last month's comparison in one request.
+   For a whole year it loads that year and the one before, for the comparison.
 2. **Convert:** every amount goes through `toDisplay` from `useConverter` (see note 05). This turns
    it into USD or INR using the exchange rate **on the day of the transaction**.
 3. **Add up:** the sums are plain functions in `src/features/dashboard/calc.js`. They have no
@@ -17,11 +27,11 @@ Transfers between your own accounts are never counted as money in or money out.
 
 `src/features/dashboard/KpiTiles.jsx` draws the coloured tiles: Balance across accounts, Money in, Money out and Savings rate.
 
-| Part | What it does |
-| --- | --- |
-| Big number | Counts up to its value (`useCountUp`, using `requestAnimationFrame`) |
+| Part        | What it does                                                                                                                                                                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Big number  | Counts up to its value (`useCountUp`, using `requestAnimationFrame`)                                                                                                                                                                                                |
 | Change pill | ▲ or ▼ against the month before; green when the change is good, red when it isn't. The savings rate is compared in points. The balance is compared with the end of last month (`balanceSeries` in `calc.js`, worked back from today, so only for the current month) |
-| Link | Accounts, income or spending in Transactions, and the Monthly review |
+| Link        | Accounts, income or spending in Transactions, and the Monthly review                                                                                                                                                                                                |
 
 - The tile colours are the `--tile-*` values in `src/styles/theme.css`. Text on a tile is always dark, because the tiles stay light in dark mode too.
 - All the motion (rising in and the count-up) is skipped when the system asks for reduced motion.

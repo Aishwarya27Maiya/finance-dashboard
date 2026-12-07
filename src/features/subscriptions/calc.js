@@ -3,6 +3,7 @@
   or Supabase, tested in tests/subscriptions.test.js.
 */
 import { merchantKey } from '../import/parse.js'
+import { paysFor, withoutCodes } from '../import/subscriptions.js'
 
 export const defaultGroups = [
   'Housing',
@@ -32,20 +33,41 @@ export function monthlyCost(amount, frequency) {
 
 /**
  * Past charges for a bill, oldest first. A charge counts when it's linked to the
- * bill, or when its merchant contains the bill's first word and the amount is
- * close (within 30%, so a price rise still counts). "Netflix" matches "NETFLIX.COM".
+ * bill, or when its merchant matches the bill's name and the amount is close
+ * (within 30%, so a price rise still counts).
+ *
+ * The name matches on its first two words when any charge has both ("Amazon Prime"
+ * matches "AMAZON PRIME*OT2K6" but not an "Amazon.com" purchase), otherwise on its
+ * first word ("Netflix Premium" still matches "NETFLIX.COM"). A charge whose
+ * description says what it pays for counts too: "DISCOVER CAP ONE" is Spotify.
  */
 export function chargesFor(bill, txs) {
-  const firstWord = merchantKey(bill.name).split(' ')[0]
-  return txs
-    .filter((t) => {
-      if (t.type !== 'expense') return false
-      if (t.bill_id) return t.bill_id === bill.id
-      if (!firstWord || firstWord.length < 3 || !t.merchant || t.currency !== bill.currency) return false
-      const words = merchantKey(t.merchant).split(' ')
-      return words.includes(firstWord) && Math.abs(t.amount - bill.amount) <= bill.amount * 0.3
-    })
-    .sort((a, b) => a.occurred_on.localeCompare(b.occurred_on))
+  const words = merchantKey(withoutCodes(bill.name))
+    .split(' ')
+    .filter((w) => w.length >= 2)
+    .slice(0, 2)
+  const alias = paysFor.filter(([, name]) => name.toLowerCase() === bill.name.trim().toLowerCase()).map(([p]) => p)
+  const candidates = txs.filter((t) => {
+    if (t.type !== 'expense' || t.refund) return false
+    if (t.bill_id) return t.bill_id === bill.id
+    if (!t.merchant || t.currency !== bill.currency) return false
+    return Math.abs(t.amount - bill.amount) <= bill.amount * 0.3
+  })
+  const has = (t, ws) => {
+    const merchant = merchantKey(t.merchant ?? '').split(' ')
+    return ws.every((w) => merchant.includes(w))
+  }
+  const byAlias = (t) => alias.some((p) => p.test(t.merchant ?? ''))
+  const strict = words.length === 2 && candidates.some((t) => !t.bill_id && has(t, words))
+  const match = (t) => {
+    if (t.bill_id) return true
+    if (byAlias(t)) return true
+    if (strict) return has(t, words) // both words match, so a short first word ("DD *DOORDASHDASHPASS") is fine
+    // One word alone has to be a real name, not "DD" or "SQ"
+    if (!words[0] || words[0].length < 3) return false
+    return has(t, words.slice(0, 1))
+  }
+  return candidates.filter(match).sort((a, b) => a.occurred_on.localeCompare(b.occurred_on))
 }
 
 /**

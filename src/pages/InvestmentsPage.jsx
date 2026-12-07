@@ -1,22 +1,28 @@
-import { Copy, Pencil, Plus, TrendingUp } from 'lucide-react'
+import { clsx } from 'clsx'
+import { ArrowLeftRight, Copy, Pencil, Plus, TrendingUp } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { Dialog } from '@/components/Dialog'
-import { Button, FormMessage } from '@/components/form'
+import { Button, FormMessage, Segmented } from '@/components/form'
 import { colorSlots } from '@/features/dashboard/calc'
 import { StatStrip } from '@/features/dashboard/StatStrip'
-import { copyInvestments, useAllInvestments } from '@/features/investments/api'
+import { useCategories } from '@/features/categories/api'
+import { copyInvestments, useAllInvestments, useInvestmentTransactions } from '@/features/investments/api'
 import {
+  entriesFromTransactions,
   investmentTotals,
   monthlySeries,
   runningTotal,
   shiftMonthKey,
   topDestinations,
   withShownAmounts,
+  yearByMonth,
+  yearlySeries,
 } from '@/features/investments/calc'
 import { InvestmentForm } from '@/features/investments/InvestmentForm'
 import { MonthlyInvestedChart, RunningTotalChart } from '@/features/investments/InvestmentCharts'
 import { useConverter } from '@/features/rates/api'
-import { todayISO } from '@/lib/dates'
+import { formatDay, todayISO } from '@/lib/dates'
 import { formatMoney } from '@/lib/money'
 import { formatMonth } from '@/lib/month'
 import { usePreferences } from '@/lib/preferences'
@@ -30,7 +36,22 @@ import { usePreferences } from '@/lib/preferences'
 export function InvestmentsPage() {
   const { currentMonth } = usePreferences()
   const entries = useAllInvestments()
-  const raw = useMemo(() => entries.data ?? [], [entries.data])
+  const manual = useMemo(() => entries.data ?? [], [entries.data])
+  // Transactions filed under Investment (Robinhood and the like) count too
+  const categories = useCategories()
+  const investmentIds = useMemo(
+    () => (categories.data ?? []).filter((c) => c.name.toLowerCase() === 'investment').map((c) => c.id),
+    [categories.data],
+  )
+  const fromTransactions = useInvestmentTransactions(investmentIds)
+  const raw = useMemo(
+    () =>
+      [...manual, ...entriesFromTransactions(fromTransactions.data ?? [], investmentIds)].sort((a, b) =>
+        (a.on ?? a.month).localeCompare(b.on ?? b.month),
+      ),
+    [manual, fromTransactions.data, investmentIds],
+  )
+  const [view, setView] = useState('month')
   const first = raw[0]?.month ?? todayISO()
   const { display, toDisplay } = useConverter(first, todayISO())
   const [editing, setEditing] = useState(null)
@@ -50,6 +71,11 @@ export function InvestmentsPage() {
   )
   const running = useMemo(() => runningTotal(shown, currentMonth), [shown, currentMonth])
   const totals = investmentTotals(shown, currentMonth)
+  const thisYear = currentMonth.slice(0, 4)
+  const years = useMemo(() => yearlySeries(shown, thisYear, destinations), [shown, thisYear, destinations])
+  const table = useMemo(() => yearByMonth(shown), [shown])
+  const lastYear = years.find((y) => y.key === String(Number(thisYear) - 1))?.total ?? 0
+  const fullYears = years.filter((y) => y.key < thisYear)
 
   // Entries grouped by month, newest first
   const byMonth = useMemo(() => {
@@ -73,12 +99,28 @@ export function InvestmentsPage() {
         <p className="max-w-prose text-muted">
           How much you put away each month, and where. This tracks what you put in, not what it’s worth today.
         </p>
-        <Button onClick={() => setEditing('new')}>
-          <Plus size={16} aria-hidden /> Add entry
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          {raw.length > 0 && (
+            <div className="w-44">
+              <Segmented
+                label="Show"
+                size="sm"
+                value={view}
+                onChange={setView}
+                options={[
+                  { value: 'month', label: 'Monthly' },
+                  { value: 'year', label: 'Yearly' },
+                ]}
+              />
+            </div>
+          )}
+          <Button onClick={() => setEditing('new')}>
+            <Plus size={16} aria-hidden /> Add entry
+          </Button>
+        </div>
       </div>
 
-      {entries.isPending ? (
+      {entries.isPending || (investmentIds.length > 0 && fromTransactions.isPending) ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : raw.length === 0 ? (
         <section className="rounded-2xl border border-dashed border-line bg-surface p-8 text-center">
@@ -96,22 +138,45 @@ export function InvestmentsPage() {
           <StatStrip
             currency={display}
             comparedWith=""
-            stats={[
-              { label: formatMonth(currentMonth), value: totals.month, kind: 'money', note: 'Put in this month' },
-              {
-                label: `So far in ${currentMonth.slice(0, 4)}`,
-                value: totals.ytd,
-                kind: 'money',
-                note: 'Since January',
-              },
-              {
-                label: 'Monthly average',
-                value: totals.averageLast12,
-                kind: 'money',
-                note: 'Over the last 12 months',
-              },
-              { label: 'Put in so far', value: totals.all, kind: 'money', note: 'Everything you’ve recorded' },
-            ]}
+            stats={
+              view === 'year'
+                ? [
+                    { label: `So far in ${thisYear}`, value: totals.ytd, kind: 'money', note: 'Since January' },
+                    {
+                      label: String(Number(thisYear) - 1),
+                      value: lastYear,
+                      kind: 'money',
+                      note: 'The whole of last year',
+                    },
+                    {
+                      label: 'Yearly average',
+                      value: fullYears.length
+                        ? fullYears.reduce((sum, y) => sum + y.total, 0) / fullYears.length
+                        : totals.ytd,
+                      kind: 'money',
+                      note: fullYears.length
+                        ? `Over ${fullYears.length} full year${fullYears.length === 1 ? '' : 's'}`
+                        : 'Only this year so far',
+                    },
+                    { label: 'Put in so far', value: totals.all, kind: 'money', note: 'Everything recorded' },
+                  ]
+                : [
+                    {
+                      label: formatMonth(currentMonth),
+                      value: totals.month,
+                      kind: 'money',
+                      note: 'Put in this month',
+                    },
+                    { label: `So far in ${thisYear}`, value: totals.ytd, kind: 'money', note: 'Since January' },
+                    {
+                      label: 'Monthly average',
+                      value: totals.averageLast12,
+                      kind: 'money',
+                      note: 'Over the last 12 months',
+                    },
+                    { label: 'Put in so far', value: totals.all, kind: 'money', note: 'Everything you’ve recorded' },
+                  ]
+            }
           />
 
           {missingRate && (
@@ -121,11 +186,26 @@ export function InvestmentsPage() {
           )}
 
           <div className="grid gap-6 lg:grid-cols-2">
-            <MonthlyInvestedChart months={months} destinations={destinations} slotOf={slotOf} currency={display} />
+            {view === 'year' ? (
+              <MonthlyInvestedChart
+                months={years}
+                destinations={destinations}
+                slotOf={slotOf}
+                currency={display}
+                title="Each year"
+                description="Every year you have entries for, by where the money went"
+                emptyText="Nothing recorded yet."
+                unit="year"
+              />
+            ) : (
+              <MonthlyInvestedChart months={months} destinations={destinations} slotOf={slotOf} currency={display} />
+            )}
             <RunningTotalChart points={running} currency={display} />
           </div>
 
-          <RepeatLastMonth raw={raw} currentMonth={currentMonth} />
+          <RepeatLastMonth raw={manual} currentMonth={currentMonth} />
+
+          {view === 'year' && <YearTable rows={table} currency={display} />}
 
           <section aria-labelledby="entries-heading" className="rounded-2xl border border-line bg-surface">
             <h2 id="entries-heading" className="p-6 pb-4 font-display text-lg font-semibold tracking-tight">
@@ -148,17 +228,30 @@ export function InvestmentsPage() {
                       <li key={e.id} className="flex items-center gap-3">
                         <span className="min-w-0 flex-1 truncate text-muted">
                           {e.destination}
+                          {e.fromTransaction && <span className="text-faint"> · {formatDay(e.on)}</span>}
                           {e.note && <span className="text-faint"> · {e.note}</span>}
                         </span>
                         <span className="tabular">{formatMoney(e.amount, e.currency)}</span>
-                        <button
-                          type="button"
-                          onClick={() => setEditing(e)}
-                          aria-label={`Edit ${e.destination}, ${formatMonth(month)}`}
-                          className="rounded-md p-1.5 text-muted hover:bg-sunken hover:text-ink"
-                        >
-                          <Pencil size={14} aria-hidden />
-                        </button>
+                        {e.fromTransaction ? (
+                          // Comes from the Transactions page: change it there
+                          <Link
+                            to={`/transactions?period=year&category=${investmentIds.join(',')}`}
+                            aria-label={`${e.destination}, ${formatDay(e.on)}: open in Transactions`}
+                            title="From your transactions. Change it on the Transactions page."
+                            className="rounded-md p-1.5 text-muted hover:bg-sunken hover:text-ink"
+                          >
+                            <ArrowLeftRight size={14} aria-hidden />
+                          </Link>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setEditing(e)}
+                            aria-label={`Edit ${e.destination}, ${formatMonth(month)}`}
+                            className="rounded-md p-1.5 text-muted hover:bg-sunken hover:text-ink"
+                          >
+                            <Pencil size={14} aria-hidden />
+                          </button>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -185,6 +278,58 @@ export function InvestmentsPage() {
         )}
       </Dialog>
     </div>
+  )
+}
+
+/** Every year down the side, January to December across, and the year's total */
+function YearTable({ rows, currency }) {
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  return (
+    <section aria-labelledby="year-table-heading" className="rounded-2xl border border-line bg-surface">
+      <div className="p-6 pb-4">
+        <h2 id="year-table-heading" className="font-display text-lg font-semibold tracking-tight">
+          Month by month, every year
+        </h2>
+        <p className="text-sm text-muted">Money taken out shows as minus</p>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[960px] text-sm">
+          <thead className="border-y border-line bg-sunken/50 text-xs text-muted">
+            <tr>
+              <th scope="col" className="px-6 py-2.5 text-left font-medium">
+                Year
+              </th>
+              {months.map((m) => (
+                <th key={m} scope="col" className="px-2 py-2.5 text-right font-medium">
+                  {m}
+                </th>
+              ))}
+              <th scope="col" className="px-6 py-2.5 text-right font-medium">
+                Total
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {rows.map((r) => (
+              <tr key={r.year}>
+                <th scope="row" className="px-6 py-3 text-left font-medium">
+                  {r.year}
+                </th>
+                {r.months.map((v, i) => (
+                  <td
+                    key={i}
+                    className={clsx('px-2 py-3 text-right tabular', v === 0 ? 'text-faint' : v < 0 && 'text-negative')}
+                  >
+                    {v === 0 ? '–' : formatMoney(v, currency, { compact: Math.abs(v) >= 10_000 })}
+                  </td>
+                ))}
+                <td className="px-6 py-3 text-right font-medium tabular">{formatMoney(r.total, currency)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   )
 }
 

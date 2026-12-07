@@ -10,11 +10,17 @@ import { currencySymbol } from '@/lib/money'
 const typeOptions = [
   { value: 'expense', label: 'Expense' },
   { value: 'income', label: 'Income' },
+  { value: 'refund', label: 'Refund' },
   { value: 'transfer', label: 'Transfer' },
 ]
+// A refund is money back on a purchase: it's saved as money in under a spending
+// category, and every total takes it off that category's spending
+const categoryKind = (type) => (type === 'income' ? 'income' : 'expense')
 
+// The tab (Expense, Income, Refund, Transfer) says which way the money goes,
+// so a minus sign typed out of habit, like -25.00, is just ignored
 function parseAmount(text) {
-  const n = Number(text.replace(/[,\s$₹]/g, ''))
+  const n = Math.abs(Number(text.replace(/[,\s$₹]/g, '')))
   return Number.isFinite(n) && n > 0 ? Math.round(n * 100) / 100 : null
 }
 
@@ -32,8 +38,8 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
   const trips = useTrips().data ?? []
 
   const firstAccount = accounts.find((a) => a.id === defaultAccountId) ?? accounts[0]
-  const [type, setType] = useState(transaction?.type ?? 'expense')
-  const [amount, setAmount] = useState(transaction ? String(transaction.amount) : '')
+  const [type, setType] = useState(transaction?.refund ? 'refund' : (transaction?.type ?? 'expense'))
+  const [amount, setAmount] = useState(transaction ? String(Math.abs(transaction.amount)) : '')
   const [accountId, setAccountId] = useState(transaction?.account_id ?? firstAccount?.id ?? '')
   const [currency, setCurrency] = useState(transaction?.currency ?? firstAccount?.currency ?? 'USD')
   const [date, setDate] = useState(transaction?.occurred_on ?? todayISO())
@@ -48,7 +54,7 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
 
   const toAccount = accounts.find((a) => a.id === toAccountId)
   const crossCurrency = type === 'transfer' && toAccount && toAccount.currency !== currency
-  const kindCategories = categories.filter((c) => c.kind === (type === 'income' ? 'income' : 'expense'))
+  const kindCategories = categories.filter((c) => c.kind === categoryKind(type))
 
   function chooseAccount(id) {
     setAccountId(id)
@@ -59,8 +65,7 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
   function chooseType(t) {
     setType(t)
     // A category from the other kind doesn't fit (e.g. "Salary" on an expense)
-    if (!categories.some((c) => c.id === categoryId && c.kind === (t === 'income' ? 'income' : 'expense')))
-      setCategoryId('')
+    if (!categories.some((c) => c.id === categoryId && c.kind === categoryKind(t))) setCategoryId('')
   }
 
   async function run(action) {
@@ -79,9 +84,12 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
     e.preventDefault()
     const value = parseAmount(amount)
     if (value == null) return setError('Enter an amount greater than zero, like 42.50.')
+    if (type === 'refund' && !categoryId)
+      return setError('Choose the category the refund comes off, like Travel for a cancelled booking.')
     let transferAmount = null
     if (type === 'transfer') {
-      if (!accountId || !toAccountId) return setError('Choose both the account the money left and where it went.')
+      // One side can be an account you don't track here, e.g. a card payment from a bank you haven't added
+      if (!accountId && !toAccountId) return setError('Choose the account the money left, where it went, or both.')
       if (accountId === toAccountId) return setError('Choose two different accounts for a transfer.')
       if (crossCurrency) {
         transferAmount = parseAmount(received)
@@ -91,15 +99,21 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
     void run(() =>
       saveTransaction(
         {
-          type,
+          type: type === 'refund' ? 'income' : type,
           amount: value,
           currency,
           occurred_on: date,
           account_id: accountId || null,
-          transfer_account_id: type === 'transfer' ? toAccountId : null,
+          transfer_account_id: type === 'transfer' ? toAccountId || null : null,
           transfer_amount: transferAmount,
-          category_id: type === 'transfer' ? null : categoryId || null,
-          trip_id: type === 'expense' ? tripId || null : null,
+          // Transfers have no category to pick, but keep one they already have (e.g. Payment done)
+          category_id:
+            type === 'transfer'
+              ? transaction?.type === 'transfer'
+                ? (transaction.category_id ?? null)
+                : null
+              : categoryId || null,
+          trip_id: type === 'expense' || type === 'refund' ? tripId || null : null,
           merchant,
           note,
         },
@@ -136,11 +150,19 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField label="Date" type="date" required value={date} onChange={(e) => setDate(e.target.value)} />
         <SelectField
-          label={type === 'transfer' ? 'From' : type === 'income' ? 'Paid into' : 'Paid with'}
+          label={
+            type === 'transfer'
+              ? 'From'
+              : type === 'income'
+                ? 'Paid into'
+                : type === 'refund'
+                  ? 'Refunded to'
+                  : 'Paid with'
+          }
           value={accountId}
           onChange={(e) => chooseAccount(e.target.value)}
         >
-          <option value="">No account</option>
+          <option value="">{type === 'transfer' ? 'An account not tracked here' : 'No account'}</option>
           {accounts.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name} ({a.currency})
@@ -151,8 +173,8 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
 
       {type === 'transfer' ? (
         <div className="grid gap-4 sm:grid-cols-2">
-          <SelectField label="To" required value={toAccountId} onChange={(e) => setToAccountId(e.target.value)}>
-            <option value="">Choose an account</option>
+          <SelectField label="To" value={toAccountId} onChange={(e) => setToAccountId(e.target.value)}>
+            <option value="">An account not tracked here</option>
             {accounts
               .filter((a) => a.id !== accountId)
               .map((a) => (
@@ -180,8 +202,12 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
             value={merchant}
             onChange={(e) => setMerchant(e.target.value)}
           />
-          <SelectField label="Category" value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
-            <option value="">Uncategorised</option>
+          <SelectField
+            label={type === 'refund' ? 'Comes off' : 'Category'}
+            value={categoryId}
+            onChange={(e) => setCategoryId(e.target.value)}
+          >
+            <option value="">{type === 'refund' ? 'Choose a category' : 'Uncategorised'}</option>
             {kindCategories.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -191,7 +217,7 @@ export function TransactionForm({ transaction, defaultAccountId, onDone }) {
         </div>
       )}
 
-      {type === 'expense' && trips.length > 0 && (
+      {(type === 'expense' || type === 'refund') && trips.length > 0 && (
         <SelectField
           label="Trip"
           value={tripId}

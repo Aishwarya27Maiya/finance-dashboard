@@ -3,14 +3,18 @@ import { FileUp } from 'lucide-react'
 import Papa from 'papaparse'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Dialog } from '@/components/Dialog'
 import { Button, FormMessage, Segmented, SelectField } from '@/components/form'
 import { useAccounts } from '@/features/accounts/api'
 import { useCategories } from '@/features/categories/api'
-import { guessCategory } from '@/features/import/categorize'
+import { asTransfer, guessCategory, isCardRefund, ownTransfer } from '@/features/import/categorize'
+import { groupImports } from '@/features/import/history'
 import {
   buildRows,
   dateFormats,
   findTable,
+  amountWarning,
+  descriptionWarning,
   guessMapping,
   importHashes,
   isDateAmbiguous,
@@ -19,14 +23,15 @@ import {
 import { findSubscriptions } from '@/features/import/subscriptions'
 import { SuggestionList } from '@/features/subscriptions/SuggestionList'
 import { fetchSubscriptionNames } from '@/features/subscriptions/api'
-import { fetchAllTransactions, importTransactions } from '@/features/transactions/api'
+import { deleteTransactions, fetchAllTransactions, importTransactions } from '@/features/transactions/api'
 import { formatDay, todayISO } from '@/lib/dates'
 import { formatMoney } from '@/lib/money'
 import { usePreferences } from '@/lib/preferences'
 import { supabase } from '@/lib/supabase'
 
 export function ImportPage() {
-  const accounts = (useAccounts().data ?? []).filter((a) => !a.archived)
+  const allAccounts = useAccounts().data ?? []
+  const accounts = allAccounts.filter((a) => !a.archived)
   const categoryQuery = useCategories()
   const categories = useMemo(() => categoryQuery.data ?? [], [categoryQuery.data])
   const { setMonth } = usePreferences()
@@ -44,6 +49,7 @@ export function ImportPage() {
   const [alreadyImported, setAlreadyImported] = useState(new Set())
 
   const [busy, setBusy] = useState(false)
+  const [reviewing, setReviewing] = useState(false) // the uncategorised pop-up
   const [error, setError] = useState(null)
   const [result, setResult] = useState(null)
 
@@ -62,12 +68,14 @@ export function ImportPage() {
 
   const parsed = useMemo(() => (file && mapping ? buildRows(file.rows, mapping) : []), [file, mapping])
 
-  const guesses = useMemo(() => {
-    const map = new Map()
-    for (const r of parsed)
-      if (r.type) map.set(r.line, guessCategory(r.description, r.type, categories, categoryHistory))
-    return map
-  }, [parsed, categories, categoryHistory])
+  // Cheap to work out, and the React Compiler memoizes it
+  const guesses = new Map()
+  for (const r of parsed)
+    if (r.type)
+      guesses.set(
+        r.line,
+        guessCategory(r.description, r.type, categories, categoryHistory, r.bankCategory, account?.kind),
+      )
 
   // Fingerprint each readable line and check which ones are already saved
   useEffect(() => {
@@ -120,6 +128,7 @@ export function ImportPage() {
             description: 1,
             amount: { kind: 'single', column: Math.min(2, headers.length - 1), negativeIs: 'expense' },
             dateFormat: 'MM/DD/YYYY',
+            category: null,
           },
         )
       },
@@ -130,6 +139,15 @@ export function ImportPage() {
 
   const toImport = parsed.filter((r) => !r.error && !excluded.has(r.line) && !alreadyImported.has(r.line))
   const unreadable = parsed.filter((r) => r.error).length
+  // The category a line will be saved with: your pick in the list, else our guess
+  const categoryFor = (r) =>
+    categoryChoice.has(r.line) ? categoryChoice.get(r.line) || null : (guesses.get(r.line) ?? null)
+  // Money between your own accounts (card payments, Robinhood): saved as a transfer, never counted
+  const transferOf = (r) => (account && r.type ? ownTransfer(r.description, r.type, account.kind) : null)
+  const isPayment = (r) => !!transferOf(r)
+  // Money back on a card (a refund) is filed under a spending category, so offer those
+  const kindOf = (r) => (account && isCardRefund(r.description, r.type, account.kind) ? 'expense' : r.type)
+  const uncategorised = toImport.filter((r) => !isPayment(r) && !categoryFor(r))
   const dateSamples = useMemo(
     () => (file && mapping ? file.rows.slice(0, 50).map((r) => r[mapping.date] ?? '') : []),
     [file, mapping],
@@ -141,19 +159,25 @@ export function ImportPage() {
     setBusy(true)
     setError(null)
     try {
-      const rows = toImport.map((r) => ({
-        type: r.type,
-        amount: r.amount,
-        currency: account.currency,
-        occurred_on: r.date,
-        account_id: account.id,
-        transfer_account_id: null,
-        transfer_amount: null,
-        category_id: categoryChoice.get(r.line) ?? guesses.get(r.line) ?? null,
-        merchant: r.description,
-        note: null,
-        import_hash: hashes.get(r.line) ?? null,
-      }))
+      const rows = toImport.map((r) =>
+        asTransfer(
+          {
+            type: r.type,
+            amount: r.amount,
+            currency: account.currency,
+            occurred_on: r.date,
+            account_id: account.id,
+            transfer_account_id: null,
+            transfer_amount: null,
+            category_id: categoryFor(r),
+            merchant: r.description,
+            note: null,
+            import_hash: hashes.get(r.line) ?? null,
+          },
+          transferOf(r)?.side,
+          account.id,
+        ),
+      )
       const saved = await importTransactions(rows)
 
       // Jump to the month of the newest imported line, so you see them straight away
@@ -234,7 +258,14 @@ export function ImportPage() {
       {/* 2. Columns */}
       {file && mapping && (
         <Step number={2} title="Check the columns" description="We guessed these from the file’s headings.">
-          <ColumnSettings headers={file.headers} mapping={mapping} onChange={setMapping} ambiguous={ambiguousDates} />
+          <ColumnSettings
+            headers={file.headers}
+            rows={file.rows}
+            mapping={mapping}
+            onChange={setMapping}
+            ambiguous={ambiguousDates}
+            categoryNames={categories.map((c) => c.name)}
+          />
         </Step>
       )}
 
@@ -269,6 +300,7 @@ export function ImportPage() {
               <tbody>
                 {parsed.map((r) => {
                   const duplicate = alreadyImported.has(r.line)
+                  const payment = isPayment(r)
                   const off = !!r.error || duplicate || excluded.has(r.line)
                   return (
                     <tr key={r.line} className={clsx('border-b border-line last:border-0', off && 'text-faint')}>
@@ -298,35 +330,48 @@ export function ImportPage() {
                         {duplicate && <span className="block text-xs">Already imported</span>}
                       </td>
                       <td className="px-3 py-2">
-                        {r.type && !r.error && (
-                          <select
-                            aria-label={`Category for line ${r.line}`}
-                            value={categoryChoice.get(r.line) ?? guesses.get(r.line) ?? ''}
-                            disabled={off}
-                            onChange={(e) => setCategoryChoice(new Map(categoryChoice).set(r.line, e.target.value))}
-                            className="h-8 max-w-44 rounded-md border border-line bg-surface px-2 text-xs outline-none focus:border-ink"
+                        {r.type && !r.error && payment ? (
+                          <span
+                            className="inline-block rounded-full bg-sunken px-2 py-0.5 text-xs"
+                            title="Money moving between your own accounts is a transfer, so it isn’t counted as money in or out."
                           >
-                            <option value="">Uncategorised</option>
-                            {categories
-                              .filter((c) => c.kind === r.type)
-                              .map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {c.name}
-                                </option>
-                              ))}
-                          </select>
+                            {transferOf(r).category} · not counted
+                          </span>
+                        ) : (
+                          r.type &&
+                          !r.error && (
+                            <select
+                              aria-label={`Category for line ${r.line}`}
+                              value={categoryFor(r) ?? ''}
+                              disabled={off}
+                              onChange={(e) => setCategoryChoice(new Map(categoryChoice).set(r.line, e.target.value))}
+                              className="h-8 max-w-44 rounded-md border border-line bg-surface px-2 text-xs outline-none focus:border-ink"
+                            >
+                              <option value="">Uncategorised</option>
+                              {categories
+                                .filter((c) => c.kind === kindOf(r))
+                                .map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                            </select>
+                          )
                         )}
                       </td>
                       <td
                         className={clsx(
                           'whitespace-nowrap px-3 py-2 text-right font-medium tabular',
-                          r.type === 'income' && !off && 'text-positive',
+                          r.type === 'income' && !off && !payment && 'text-positive',
+                          payment && 'text-muted',
                         )}
                       >
                         {r.amount != null
-                          ? formatMoney(r.type === 'expense' ? -r.amount : r.amount, account.currency, {
-                              signed: r.type === 'income',
-                            })
+                          ? payment
+                            ? formatMoney(r.amount, account.currency)
+                            : formatMoney(r.type === 'expense' ? -r.amount : r.amount, account.currency, {
+                                signed: r.type === 'income',
+                              })
                           : '—'}
                       </td>
                     </tr>
@@ -337,7 +382,11 @@ export function ImportPage() {
           </div>
 
           <div className="mt-5 flex flex-wrap items-center gap-4">
-            <Button onClick={onImport} busy={busy} disabled={toImport.length === 0}>
+            <Button
+              onClick={() => (uncategorised.length > 0 ? setReviewing(true) : onImport())}
+              busy={busy}
+              disabled={toImport.length === 0}
+            >
               {busy ? 'Importing…' : `Import ${toImport.length} transaction${toImport.length === 1 ? '' : 's'}`}
             </Button>
             <p className="text-sm text-muted">
@@ -357,8 +406,189 @@ export function ImportPage() {
           )}
         </Step>
       )}
+
+      {/* Before importing: lines with no category, to fix now or import as they are */}
+      <Dialog
+        open={reviewing}
+        onClose={() => setReviewing(false)}
+        wide
+        title={
+          uncategorised.length > 0
+            ? `${uncategorised.length} transaction${uncategorised.length === 1 ? ' has' : 's have'} no category`
+            : 'Every transaction has a category now'
+        }
+        description={
+          uncategorised.length > 0
+            ? 'Pick a category for any you know, or import them as they are and sort them out later on the Transactions page.'
+            : 'Ready to import.'
+        }
+      >
+        {uncategorised.length > 0 && account && (
+          <ul className="max-h-[50dvh] divide-y divide-line overflow-y-auto rounded-xl border border-line text-sm">
+            {uncategorised.map((r) => (
+              <li key={r.line} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2.5">
+                <span className="w-16 shrink-0 text-muted tabular">{formatDay(r.date)}</span>
+                <span className="min-w-0 flex-1 truncate font-medium">{r.description || 'No description'}</span>
+                <span className={clsx('shrink-0 tabular', r.type === 'income' && 'text-positive')}>
+                  {formatMoney(r.type === 'expense' ? -r.amount : r.amount, account.currency, {
+                    signed: r.type === 'income',
+                  })}
+                </span>
+                <select
+                  aria-label={`Category for ${r.description || `line ${r.line}`}`}
+                  value=""
+                  onChange={(e) => setCategoryChoice(new Map(categoryChoice).set(r.line, e.target.value))}
+                  className="h-8 w-full rounded-md border border-line bg-surface px-2 text-xs outline-none focus:border-ink sm:w-44"
+                >
+                  <option value="">Uncategorised</option>
+                  {categories
+                    .filter((c) => c.kind === kindOf(r))
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                </select>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="mt-5 flex flex-wrap gap-2">
+          <Button
+            busy={busy}
+            onClick={() => {
+              setReviewing(false)
+              void onImport()
+            }}
+          >
+            Import {toImport.length} transaction{toImport.length === 1 ? '' : 's'}
+          </Button>
+          <Button variant="secondary" onClick={() => setReviewing(false)}>
+            Back to the list
+          </Button>
+        </div>
+      </Dialog>
+
+      {!file && history && (
+        <PastImports
+          history={history}
+          accounts={allAccounts}
+          onUndone={() => fetchAllTransactions().then(setHistory, () => setHistory([]))}
+        />
+      )}
     </div>
   )
+}
+
+/**
+ * Each past import with an Undo button, so an import with the wrong columns
+ * can be removed and the file imported again. Undo asks first, because the
+ * transactions are deleted for good, including any changes made to them since.
+ */
+function PastImports({ history, accounts, onUndone }) {
+  const imports = useMemo(() => groupImports(history), [history])
+  const [confirming, setConfirming] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [undone, setUndone] = useState(null)
+
+  if (imports.length === 0 && !undone) return null
+  const accountName = (id) => accounts.find((a) => a.id === id)?.name ?? 'Deleted account'
+
+  async function undo(item) {
+    setBusy(true)
+    setError(null)
+    try {
+      await deleteTransactions(item.ids)
+      setUndone(item.count)
+      setConfirming(null)
+      onUndone()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section aria-labelledby="past-imports-heading" className="rounded-2xl border border-line bg-surface p-6">
+      <h2 id="past-imports-heading" className="font-display text-lg font-semibold tracking-tight">
+        Past imports
+      </h2>
+      <p className="mt-0.5 text-sm text-muted">
+        Imported with the wrong columns? Undo the import, then import the file again.
+      </p>
+      {undone != null && (
+        <div className="mt-4">
+          <FormMessage tone="success">
+            Removed {undone} transaction{undone === 1 ? '' : 's'}. You can import the file again now.
+          </FormMessage>
+        </div>
+      )}
+      <ul className="mt-4 divide-y divide-line text-sm">
+        {imports.map((item) => (
+          <li key={item.key} className="py-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">
+                  {accountName(item.accountId)}, imported {formatImportedAt(item.importedAt)}
+                </span>
+                <span className="block text-xs text-muted">
+                  {item.count} transaction{item.count === 1 ? '' : 's'} from {formatDay(item.from)} to{' '}
+                  {formatDay(item.to)}
+                </span>
+                <span className="block truncate text-xs text-muted">Descriptions like: {item.examples.join(', ')}</span>
+              </span>
+              {confirming !== item.key && (
+                <Button variant="danger" onClick={() => setConfirming(item.key)} disabled={busy}>
+                  Undo import
+                </Button>
+              )}
+            </div>
+            {confirming === item.key && (
+              <div role="alert" className="mt-3 rounded-xl border border-line bg-sunken p-4">
+                <p>
+                  Delete these {item.count} transactions? Categories or notes you changed on them are lost too. This
+                  can’t be undone.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button variant="danger" busy={busy} onClick={() => undo(item)}>
+                    Delete {item.count} transaction{item.count === 1 ? '' : 's'}
+                  </Button>
+                  <Button variant="secondary" onClick={() => setConfirming(null)} disabled={busy}>
+                    Keep them
+                  </Button>
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      {error && (
+        <div className="mt-4">
+          <FormMessage tone="error">Couldn’t undo the import: {error}</FormMessage>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function formatImportedAt(iso) {
+  return new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })
+}
+
+/** Which of the card's categories match yours by name; the rest are guessed from the description */
+function categoryHint(rows, column, categoryNames) {
+  const mine = new Set(categoryNames.map((n) => n.trim().toLowerCase()))
+  const theirs = [...new Set(rows.map((r) => (r[column] ?? '').trim()).filter(Boolean))]
+  const missing = theirs.filter((n) => !mine.has(n.toLowerCase()))
+  if (missing.length === 0) return 'Every category in this column matches one of yours.'
+  const listed = missing
+    .slice(0, 4)
+    .map((n) => `“${n}”`)
+    .join(', ')
+  const more = missing.length > 4 ? ` and ${missing.length - 4} more` : ''
+  return `You have no category called ${listed}${more}. Those lines are guessed from the description instead.`
 }
 
 function Step({ number, title, description, children }) {
@@ -376,7 +606,7 @@ function Step({ number, title, description, children }) {
   )
 }
 
-function ColumnSettings({ headers, mapping, onChange, ambiguous }) {
+function ColumnSettings({ headers, rows, mapping, onChange, ambiguous, categoryNames }) {
   const columnOptions = headers.map((h, i) => (
     <option key={i} value={i}>
       {h}
@@ -386,7 +616,7 @@ function ColumnSettings({ headers, mapping, onChange, ambiguous }) {
 
   return (
     <div className="space-y-5">
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2">
         <SelectField
           label="Date"
           value={mapping.date}
@@ -410,7 +640,21 @@ function ColumnSettings({ headers, mapping, onChange, ambiguous }) {
           label="Description"
           value={mapping.description}
           onChange={(e) => onChange({ ...mapping, description: Number(e.target.value) })}
+          hint={descriptionWarning(rows, mapping.description) ?? undefined}
         >
+          {columnOptions}
+        </SelectField>
+        <SelectField
+          label="Category (optional)"
+          value={mapping.category ?? ''}
+          onChange={(e) => onChange({ ...mapping, category: e.target.value === '' ? null : Number(e.target.value) })}
+          hint={
+            mapping.category == null
+              ? 'If your card gives each line a category, pick that column.'
+              : categoryHint(rows, mapping.category, categoryNames)
+          }
+        >
+          <option value="">None</option>
           {columnOptions}
         </SelectField>
       </div>
@@ -458,7 +702,10 @@ function ColumnSettings({ headers, mapping, onChange, ambiguous }) {
             label="Negative amounts are"
             value={amount.negativeIs}
             onChange={(e) => onChange({ ...mapping, amount: { ...amount, negativeIs: e.target.value } })}
-            hint="Most banks show money out as negative. Some credit cards do the opposite."
+            hint={
+              amountWarning(rows, mapping) ??
+              'Most banks show money out as negative. Some credit cards do the opposite.'
+            }
           >
             <option value="expense">Money out (spending)</option>
             <option value="income">Money in (payments, refunds)</option>

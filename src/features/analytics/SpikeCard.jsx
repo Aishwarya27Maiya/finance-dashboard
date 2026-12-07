@@ -30,7 +30,8 @@ export function SpikeCard({ spike, currency, onOpen }) {
                 <>
                   <span className="font-medium">{r.name}</span>
                   {r.example && (
-                    <span className="block text-xs text-muted">
+                    // Bank descriptions can run to hundreds of characters: one line, full text on hover
+                    <span className="block truncate text-xs text-muted" title={r.example.merchant ?? undefined}>
                       Biggest: {r.example.merchant ?? 'a purchase'}, {formatDay(r.example.occurred_on)}
                     </span>
                   )}

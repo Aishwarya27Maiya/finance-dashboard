@@ -8,7 +8,7 @@ import { AccountForm } from '@/features/accounts/AccountForm'
 import { CardVisual, defaultCardColor } from '@/features/accounts/CardVisual'
 import { useCategories } from '@/features/categories/api'
 import { useConverter } from '@/features/rates/api'
-import { useTransactions } from '@/features/transactions/api'
+import { signedAmount, useTransactions } from '@/features/transactions/api'
 import { formatDay, monthRange, todayISO } from '@/lib/dates'
 import { formatMoney } from '@/lib/money'
 import { formatMonth } from '@/lib/month'
@@ -278,9 +278,7 @@ function CardDetail({ card, transactions, categoryName, toDisplay, display, mont
                 <span className="mr-2 text-muted tabular">{formatDay(t.occurred_on)}</span>
                 {t.merchant || t.note || categoryName(t.category_id)}
               </span>
-              <span className="shrink-0 tabular">
-                {formatMoney(t.type === 'expense' ? -t.amount : t.amount, t.currency)}
-              </span>
+              <span className="shrink-0 tabular">{formatMoney(signedAmount(t), t.currency, { signed: t.refund })}</span>
             </li>
           ))}
         </ul>
