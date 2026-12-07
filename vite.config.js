@@ -5,6 +5,8 @@ import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
 export default defineConfig({
+  // '/' locally and on Vercel; '/finance-dashboard/' on GitHub Pages (set by the deploy workflow)
+  base: process.env.BASE_PATH || '/',
   plugins: [react(), tailwindcss()],
   resolve: {
     // Lets us write imports like '@/components/Sidebar' instead of '../../components/Sidebar'

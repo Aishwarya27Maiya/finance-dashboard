@@ -24,7 +24,7 @@ export function SignupPage() {
         // Saved with the login; the database copies it into your profile (see handle_new_user in the migrations)
         data: { display_name: name.trim() },
         // Where the "confirm your email" link sends you back to
-        emailRedirectTo: window.location.origin,
+        emailRedirectTo: window.location.origin + import.meta.env.BASE_URL,
       },
     })
     setBusy(false)

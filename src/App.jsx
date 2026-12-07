@@ -55,7 +55,8 @@ export default function App() {
       <PreferencesProvider>
         <AuthProvider>
           <QueryClientProvider client={queryClient}>
-            <BrowserRouter>
+            {/* basename lets the app live in a sub-folder, like /finance-dashboard/ on GitHub Pages */}
+            <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '')}>
               <Routes>
                 {/* Pages you can see without signing in */}
                 <Route element={<AuthLayout />}>
